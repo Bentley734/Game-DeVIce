@@ -159,6 +159,8 @@ struct Loaded {
     tag: [u8; 20],
     /// The cartridge has a clock: where it is kept between sessions, and what stands there.
     clock: Option<(PathBuf, Clock)>,
+    /// The game has run, here or before its state was saved. Until then its work RAM is only noise.
+    ran: bool,
 }
 
 /// A cartridge's clock, which goes on in real time: when its count was 0 (Unix seconds), and the count at
@@ -235,7 +237,7 @@ impl Machine {
             let msg = unsafe { CStr::from_ptr(digamma_load_message(system as c_int, status)) };
             return Err(msg.to_string_lossy().into_owned());
         }
-        self.loaded = Some(Loaded { system, state, tag: tag(&bytes), clock: None });
+        self.loaded = Some(Loaded { system, state, tag: tag(&bytes), clock: None, ran: false });
         if resume {
             let _ = self.load_state();
         }
@@ -286,9 +288,9 @@ impl Machine {
             .map_err(|e| format!("can't write the state: {e}"))
     }
 
-    /// Was the game put away in the middle, i.e. is there something to resume?
-    pub fn has_state(&self) -> bool {
-        self.loaded.as_ref().is_some_and(|l| l.state.is_file())
+    /// Is the game in the middle of something, i.e. has it run? Else there is only what it saved on the cartridge.
+    pub fn has_run(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| l.ran)
     }
 
     pub fn load_state(&mut self) -> Result<(), String> {
@@ -306,10 +308,13 @@ impl Machine {
             *w = u64::from_ne_bytes(b);
         }
         // SAFETY: aligned buffer of `size` bytes written by this build for this cartridge.
-        match unsafe { digamma_state_read(buf.as_ptr(), size) } {
-            0 => Ok(()),
-            _ => Err("the state could not be restored".into()),
+        if unsafe { digamma_state_read(buf.as_ptr(), size) } != 0 {
+            return Err("the state could not be restored".into());
         }
+        if let Some(l) = &mut self.loaded {
+            l.ran = true;
+        }
+        Ok(())
     }
 
     pub fn unload(&mut self) {
@@ -395,6 +400,9 @@ impl Machine {
             unsafe { digamma_frame_with_video(keys, c_int::from(i + 1 == total)) };
         }
         if total > 0 {
+            if let Some(l) = &mut self.loaded {
+                l.ran = true;
+            }
             self.publish();
         }
         if self.autosave.elapsed() > Duration::from_secs(10) {

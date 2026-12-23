@@ -75,14 +75,14 @@ fn bag(p: Pocket) -> (u16, usize) {
 }
 
 impl Game {
-    /// Finds the player's game, or says why it can't be changed now.
-    pub fn find(memory: Memory) -> Result<Self, &'static str> {
+    /// Finds the player's game, or says why it can't be changed now. `ran`: the cartridge has run (`Machine::has_run`).
+    pub fn find(memory: Memory, ran: bool) -> Result<Self, &'static str> {
         if memory.wram.len() < 0x8000 || memory.sram.len() < 0x8000 {
             return Err("This cartridge has no save to edit.");
         }
         let saved = SAVED_MARKS.iter().all(|&(at, v)| memory.sram[at] == v)
             && sum(&memory.sram[SAVED..SAVED + DATA_SIZE]).to_le_bytes() == memory.sram[SAVED_SUM..SAVED_SUM + 2];
-        let live = memory.wram[usize::from(TIMER_RUNS) - 0xc000] != 0;
+        let live = ran && memory.wram[usize::from(TIMER_RUNS) - 0xc000] != 0;
         let g = Self { memory, live };
         if live {
             if g.get(LINK_MODE) != 0 {
@@ -400,23 +400,32 @@ pub mod tests {
     #[test]
     fn a_saved_game_is_found_only_with_the_right_sum() {
         let g = blank(false);
-        assert!(Game::find(g.memory.clone()).is_ok_and(|g| !g.live && g.player() == "Kris"));
+        assert!(Game::find(g.memory.clone(), true).is_ok_and(|g| !g.live && g.player() == "Kris"));
         let mut broken = g.memory.clone();
         broken.sram[SAVED + 5] ^= 1;
-        assert!(Game::find(broken).is_err());
-        let mut h = Game::find(g.memory).unwrap();
+        assert!(Game::find(broken, true).is_err());
+        let mut h = Game::find(g.memory, true).unwrap();
         h.set_money(123_456);
-        assert!(Game::find(h.memory.clone()).is_err(), "not sealed yet");
+        assert!(Game::find(h.memory.clone(), true).is_err(), "not sealed yet");
         h.seal();
-        assert_eq!(Game::find(h.memory).unwrap().money(), 123_456);
+        assert_eq!(Game::find(h.memory, true).unwrap().money(), 123_456);
+    }
+
+    #[test]
+    fn a_save_that_never_ran_here_is_read_from_the_cartridge() {
+        let mut g = blank(false);
+        // The core fills the work RAM with noise before the first frame.
+        g.memory.wram.fill(0x5a);
+        assert!(Game::find(g.memory.clone(), true).is_err());
+        assert!(Game::find(g.memory, false).is_ok_and(|g| !g.live && g.player() == "Kris"));
     }
 
     #[test]
     fn a_running_game_is_left_alone_while_it_is_busy() {
         let mut g = blank(true);
-        assert!(Game::find(g.memory.clone()).is_ok_and(|g| g.live));
+        assert!(Game::find(g.memory.clone(), true).is_ok_and(|g| g.live));
         g.set(BATTLE_MODE, 1);
-        assert!(Game::find(g.memory).is_err());
+        assert!(Game::find(g.memory, true).is_err());
     }
 
     #[test]
@@ -449,11 +458,9 @@ pub mod tests {
     #[test]
     fn a_real_game_reads_and_counts_right() {
         let (Some(rom), Some(memory)) = (cartridge(), real()) else { return };
-        let running = Game::find(memory.clone()).map_err(str::to_owned).unwrap();
+        let running = Game::find(memory.clone(), true).map_err(str::to_owned).unwrap();
         assert!(running.live);
-        let mut memory = memory;
-        memory.wram[usize::from(TIMER_RUNS) - 0xc000] = 0;
-        let saved = Game::find(memory).map_err(str::to_owned).unwrap();
+        let saved = Game::find(memory, false).map_err(str::to_owned).unwrap();
         assert!(!saved.live);
         for g in [&running, &saved] {
             println!(
@@ -488,7 +495,7 @@ pub mod tests {
         }
         assert!(!g.add_mon(&rom, &Mon::new(&rom, g.rules(), &plan(Kind::plain(3), 20))));
         let team = g.team();
-        assert!(Game::find(g.memory.clone()).is_ok() && team.len() == 6 && g.is_caught(&rom, Kind::plain(240)));
+        assert!(Game::find(g.memory.clone(), true).is_ok() && team.len() == 6 && g.is_caught(&rom, Kind::plain(240)));
         assert_eq!((team[0].name(), team[0].trainer_name(), team[0].level()), (rom.name(Kind::plain(40)), "Kris".into(), 20));
         assert!(!team[0].needs_healing(&rom) && team[0].hp() > 0);
     }

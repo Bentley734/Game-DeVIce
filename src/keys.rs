@@ -43,6 +43,18 @@ pub fn read(input: &Input) -> Raw {
     Raw { pad: input.pad_state(0).unwrap_or_default(), vk: std::array::from_fn(|i| input.is_key_down(VKS[i])) }
 }
 
+/// These keys as the Game Boy's own, for the thumbs and the drawn buttons: the other face buttons of a Super
+/// Nintendo or Genesis are A or B, whichever is on their side. Shoulder buttons have no place on it.
+pub fn on_handheld(bits: u16, system: Option<System>) -> u16 {
+    let (a, b) = match system {
+        Some(System::Snes) => (emu::TRI, emu::L3),                        // X; Y
+        Some(System::Genesis) => (emu::TRI | emu::L3, emu::L2 | emu::R2), // C, Z; X, Y
+        _ => (0, 0),
+    };
+    let any = |keys: u16, key: u16| if bits & keys != 0 { key } else { 0 };
+    bits & 0xff | any(a, emu::A) | any(b, emu::B)
+}
+
 impl Raw {
     fn b(&self, bit: u32) -> bool {
         self.pad.buttons & bit != 0
@@ -156,6 +168,7 @@ impl Raw {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{App, Screen};
 
     fn pad(left_trigger: f32, right_trigger: f32, buttons: u32) -> Raw {
         Raw { pad: Pad { buttons, left_trigger, right_trigger, ..Pad::default() }, vk: [false; KEYS] }
@@ -169,6 +182,51 @@ mod tests {
         let shoulders = inp::PAD_LEFT_SHOULDER | inp::PAD_RIGHT_SHOULDER;
         assert!(pad(0.0, 0.0, shoulders).away(1) && !pad(0.0, 0.0, shoulders).away(0));
         assert!(!pad(1.0, 1.0, shoulders).away(2));
+    }
+
+    #[test]
+    fn the_handhelds_own_menu_has_the_same_buttons_with_every_game() {
+        let data = std::env::temp_dir().join(format!("digamma-layout-{}", std::process::id()));
+        let mut app = App::new(data.clone());
+        let key = |k: usize| Raw { pad: Pad::default(), vk: std::array::from_fn(|i| i == k) };
+        for system in [None, Some(System::Gb), Some(System::Gba), Some(System::Nes), Some(System::Snes), Some(System::Genesis)] {
+            app.system = system;
+            for screen in [Screen::Menu, Screen::Library] {
+                app.screen = screen;
+                assert_eq!(pad(0.0, 0.0, inp::PAD_A).bits(app.layout()), emu::A, "{system:?} {screen:?}");
+                assert_eq!(pad(0.0, 0.0, inp::PAD_B).bits(app.layout()), emu::B, "{system:?} {screen:?}");
+                assert_eq!(key(K_X).bits(app.layout()), emu::A, "{system:?} {screen:?}");
+                assert_eq!(key(K_Z).bits(app.layout()), emu::B, "{system:?} {screen:?}");
+            }
+        }
+        // In the game, the buttons stay where they were on the real pad.
+        app.screen = Screen::Playing;
+        assert_eq!(pad(0.0, 0.0, inp::PAD_B).bits(app.layout()), emu::TRI);
+        app.system = Some(System::Snes);
+        assert_eq!(pad(0.0, 0.0, inp::PAD_B).bits(app.layout()), emu::A);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn every_face_button_puts_a_thumb_on_a_or_b() {
+        let on = |system, buttons| on_handheld(pad(0.0, 0.0, buttons).bits(Some(system)), Some(system));
+        for (button, snes, genesis) in [
+            (inp::PAD_A, emu::B, emu::B),
+            (inp::PAD_B, emu::A, emu::A),
+            (inp::PAD_X, emu::B, emu::A),
+            (inp::PAD_Y, emu::A, emu::B),
+            (inp::PAD_LEFT_SHOULDER, 0, emu::B),
+            (inp::PAD_RIGHT_SHOULDER, 0, emu::A),
+            (inp::PAD_DPAD_UP, emu::UP, emu::UP),
+            (inp::PAD_MENU, emu::START, emu::START),
+            (inp::PAD_VIEW, emu::SELECT, emu::SELECT),
+        ] {
+            assert_eq!(on(System::Snes, button), snes, "{button:#x}");
+            assert_eq!(on(System::Genesis, button), genesis, "{button:#x}");
+        }
+        for system in [System::Gb, System::Gba, System::Nes] {
+            assert_eq!(on(system, inp::PAD_A | inp::PAD_LEFT_SHOULDER | inp::PAD_RIGHT_SHOULDER), emu::A, "{system:?}");
+        }
     }
 
     #[test]

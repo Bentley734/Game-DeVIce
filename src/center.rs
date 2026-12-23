@@ -17,6 +17,8 @@ pub const WIDTH: usize = 192;
 pub const HEIGHT: usize = 144;
 const W: i32 = WIDTH as i32;
 const HEAD: i32 = 14;
+/// Where the head's text starts: the machine's frame covers the first rows.
+const TITLE: i32 = 4;
 /// The text box at the bottom: three lines of `COLUMNS`.
 const FOOT: i32 = HEIGHT as i32 - 40;
 const COLUMNS: usize = 22;
@@ -516,8 +518,8 @@ impl Center {
         // Dark on light, like the bank's: the machine's hood keeps the light off the top.
         c.fill(0, 0, W, HEAD - 2, tint(colour));
         c.fill(0, HEAD - 2, W, 2, colour);
-        c.text(&self.rom, 6, 2, title, INK);
-        c.text_right(&self.rom, W - 6, 2, right, INK);
+        c.text(&self.rom, 6, TITLE, title, INK);
+        c.text_right(&self.rom, W - 6, TITLE, right, INK);
     }
 
     /// The text box; what went wrong or right goes before `text`.
@@ -945,7 +947,7 @@ pub fn sorry(c: &mut Canvas, rom: Option<&Rom>, why: &str) {
     c.fill(0, 0, W, HEAD - 2, tint(RED));
     c.fill(0, HEAD - 2, W, 2, RED);
     if let Some(rom) = rom {
-        c.text(rom, 6, 2, "Pokémon Center", INK);
+        c.text(rom, 6, TITLE, "Pokémon Center", INK);
         c.wrapped(rom, 8, HEAD + 16, COLUMNS, 12, why, INK);
         c.frame(rom, 0, FOOT, 24, 5, 0, INK, WHITE);
         c.wrapped(rom, 8, FOOT + 8, COLUMNS, 12, "A: look again\nB: back", INK);
@@ -1091,7 +1093,7 @@ mod tests {
     fn pages_draw() {
         let (Some(rom), Ok(dump)) = (cartridge(), std::env::var("DG_PK_DUMP")) else { return };
         let read = |end: &str| std::fs::read(format!("{dump}.{end}")).unwrap();
-        let mut game = Game::find(crate::pk::game::Memory { wram: read("wram"), sram: read("sram") }).unwrap();
+        let mut game = Game::find(crate::pk::game::Memory { wram: read("wram"), sram: read("sram") }, true).unwrap();
         for (n, level) in [(19, 9), (163, 14), (43, 11), (129, 20), (98, 17)] {
             let mut m = Mon::new(&rom, game.rules(), &plan(Kind::plain(n), level));
             if n == 98 {

@@ -242,10 +242,10 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
             }
             continue;
         }
-        let bits = if focused { raw.bits(app.system) } else { 0 };
-        swallow &= raw.bits(app.system);
-        let bits = bits & !swallow;
-        grip::press(bits);
+        let mut bits = if focused { raw.bits(app.layout()) } else { 0 };
+        swallow &= raw.bits(app.layout());
+        bits &= !swallow;
+        grip::press(keys::on_handheld(bits, app.layout()));
         let menu = focused && (raw.menu() || shared.chord(OPEN_MENU, &raw.pad));
         let before = app.screen;
         if menu && !menu_was {
@@ -256,19 +256,20 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
             }
         }
         menu_was = menu;
-        if app.screen != Screen::Playing {
-            for i in 0..8 {
-                let bit = 1 << i;
-                if bits & bit != 0 && prev & bit == 0 && app.screen != Screen::Playing {
-                    app.press(&mut machine, bit);
-                }
+        for i in 0..8 {
+            let bit = 1 << i;
+            if bits & bit != 0 && prev & bit == 0 && app.screen == before {
+                app.press(&mut machine, bit);
             }
         }
-        prev = bits;
         if app.screen != before {
-            swallow = raw.bits(app.system);
+            // The buttons may mean something else now (`App::layout`): what is still down has done its work.
+            swallow = raw.bits(app.layout());
+            bits = 0;
         }
+        prev = bits;
         let play = app.screen == Screen::Playing && focused;
+        let system = app.layout();
         let shown = shared.hand().is_some_and(hand::Hand::is_open);
         let picture = if app.from_pause || !shown { None } else { glass.compose(&app, shared.filter.load(Ordering::Relaxed)) };
         drop(app);
@@ -278,7 +279,7 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
             glass.again();
         }
         let game = if play { bits & !swallow } else { 0 };
-        shared.keys.store(game, Ordering::Relaxed);
+        shared.keys.store(keys::on_handheld(game, system), Ordering::Relaxed);
         if play {
             machine.run(game, if raw.fast() { 3 } else { 1 });
         } else {

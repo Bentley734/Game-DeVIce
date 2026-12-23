@@ -69,7 +69,7 @@ impl Keeper {
     pub fn read(&mut self, machine: &mut Machine) -> Result<Game, String> {
         self.with(machine, |_, m| {
             let memory = m.memory().ok_or("This cartridge has no save to edit.")?;
-            Game::find(memory).map_err(str::to_owned)
+            Game::find(memory, m.has_run()).map_err(str::to_owned)
         })
     }
 
@@ -97,7 +97,7 @@ impl Keeper {
         if !m.change(before, after) {
             return Err(MOVED.into());
         }
-        if m.has_state() {
+        if m.has_run() {
             m.save_state()?;
         }
         m.flush();

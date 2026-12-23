@@ -885,7 +885,7 @@ mod tests {
     fn pages_draw() {
         let (Some(rom), Ok(dump)) = (cartridge(), std::env::var("DG_PK_DUMP")) else { return };
         let read = |end: &str| std::fs::read(format!("{dump}.{end}")).unwrap();
-        let game = Game::find(crate::pk::game::Memory { wram: read("wram"), sram: read("sram") }).unwrap();
+        let game = Game::find(crate::pk::game::Memory { wram: read("wram"), sram: read("sram") }, true).unwrap();
         let mut pc = Pc::new(Arc::new(rom), game, 5);
         pc.near = Some(321.0);
         let mut out = Vec::new();

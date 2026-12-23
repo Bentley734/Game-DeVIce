@@ -16,13 +16,9 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 
 ## Screenshots
 
-| In your hands | Closer |
+| In your hands | On the beach |
 |---|---|
-| ![The Game Boy Color in both hands](docs/hands.jpg) | ![A closer zoom step](docs/close.jpg) |
-
-| Just the screen | The widest view |
-|---|---|
-| ![Zoomed in until the screen fills the view](docs/screen.jpg) | ![The widest view, with the character's shadow on the sand](docs/natural.jpg) |
+| ![The Game Boy Color in both hands](docs/hands.jpg) | ![The widest view, with the character's shadow on the sand](docs/natural.jpg) |
 
 | On a motorbike | On the phone |
 |---|---|
@@ -33,6 +29,18 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 | ![The character playing, seen over her shoulder](docs/outside.jpg) | ![In the pause menu](docs/pause.jpg) |
 
 ![The 20 shell colours](docs/shells.jpg)
+
+### Zoom levels
+
+Click the left stick (keyboard: G) for the next one, or push the right stick up or down for anything in between. It opens at **Whole Game Boy**; the setting **Zoom when it opens** changes that.
+
+| 1. Natural | 2. Closer | 3. Whole Game Boy |
+|---|---|---|
+| ![Zoom level 1: Natural](docs/zoom-1.jpg) | ![Zoom level 2: Closer](docs/zoom-2.jpg) | ![Zoom level 3: Whole Game Boy](docs/zoom-3.jpg) |
+
+| 4. Screen and buttons | 5. Screen only |
+|---|---|
+| ![Zoom level 4: Screen and buttons](docs/zoom-4.jpg) | ![Zoom level 5: Screen only](docs/zoom-5.jpg) |
 
 ## Download
 
@@ -71,7 +79,7 @@ Or let the PengVIn Launcher build it: **Mods** → **Browse** → **Sources**, a
 | Handheld menu: save states, cartridges, restart | click the right stick | M or Esc |
 | Fast forward | R2 | Tab |
 
-SNES and Genesis buttons sit where they were on the real pads. On a keyboard: SNES X, Y, L and R are S, A, D and C; Genesis A, B and C are Z, X and C, its X, Y and Z are A, S and D.
+In the handheld menu and the cartridge list, A picks and B goes back. In the games, SNES and Genesis buttons sit where they were on the real pads. On a keyboard: SNES X, Y, L and R are S, A, D and C; Genesis A, B and C are Z, X and C, its X, Y and Z are A, S and D.
 
 The buttons for taking it out, zoom and the handheld menu can be rebound in Pause → PengVIn → Mods. What puts it away is a setting of the mod.
 

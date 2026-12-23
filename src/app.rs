@@ -83,6 +83,12 @@ impl App {
         self.screen = Screen::Library;
     }
 
+    /// Whose buttons count: the running game's. The handheld's own menu and list have the same ones with every
+    /// game: A picks, B goes back.
+    pub fn layout(&self) -> Option<emu::System> {
+        self.system.filter(|_| self.screen == Screen::Playing)
+    }
+
     fn last(&self) -> Option<String> {
         std::fs::read_to_string(self.data.join("last")).ok().map(|s| s.trim().to_owned())
     }

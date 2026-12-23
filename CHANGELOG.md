@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 (2026-12-23)
+
+- **Fixed: A went back instead of picking** in the Game Boy's own menu and cartridge list while a Super Nintendo or Genesis cartridge was in (on a keyboard: Genesis only). They used that system's button layout. Now A picks and B goes back with every cartridge.
+- **Fixed: "Finish the link first"** in Bill's PC and the Pokémon Centers, with no link anywhere. It came up when a save had never been played on this Game Boy, for example one copied over from another emulator.
+- **Fixed: the cut-off title** on the ATM's Pokémon Center pages. The machine's frame hid its top edge.
+- **Fixed: the thumbs stood still** for buttons that a Game Boy doesn't have: X and Y with a Super Nintendo cartridge, C, X, Y and Z with a Genesis one. Now they press A or B for those.
+
 ## 0.3.0 (2026-12-23)
 
 First public release: Bentley734's Digamma, ported to PengVIn's native mod system (ABI 1.7).

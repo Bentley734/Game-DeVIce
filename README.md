@@ -42,7 +42,7 @@ Get `digamma-gbc-<version>.zip` from [Releases](../../releases).
 
 ## Requirements
 
-- PengVIn from 22 December 2026 or newer (mod ABI 1.7, the first one with phone apps). Tested on unstable 1d6b2fc.
+- PengVIn **unstable 66d550a** or newer, the first one where mods can add phone apps (mod ABI 1.7). Stable 0.3.1 (2aba0df) is one day older and refuses to load it. Tested on unstable 1d6b2fc.
 - Game version 1.0.2.1
 - Linux x86_64
 - Optional: **VISE** (0.9.1 or newer, from PengVIn's mod browser) for the Game Boy Color row in the pause menu.

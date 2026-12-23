@@ -1,0 +1,818 @@
+//! Both hands on the handheld: while it is out, the player's arms, hands and fingers are laid over the
+//! game's own pose. The Game Boy sits at a fixed place in front of the eyes, two-bone arms lead to it, the
+//! fingers close round its back and the thumbs go to the buttons that are being pressed.
+//!
+//! The title poses every skeleton in a job on its worker threads. The job is hooked here: once it has
+//! written the player's bones, both arms get theirs from this file and the title's own routine carries
+//! the new pose on to the skin. The handheld hangs on a bone of the right hand (on a motorbike the left
+//! one's), so it goes along.
+//!
+//! Where things lie in a skeleton is known thanks to KLVS (Villain Wear) and Z-ROX (Modmee), GPL-3.0-or-later.
+
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
+
+use pengvin_mod::detours::{DetourDesc, HOOK_OK};
+use pengvin_mod::{Host, LogLevel};
+
+/// The title's "pose one skeleton" job and "carry the bones on" routine (build 1.0.2.1), and how they begin.
+const JOB: usize = 0x048A_B3F0;
+const JOB_BYTES: [u8; 15] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x41, 0x40];
+const UPDATE: usize = 0x04DA_4DB0;
+const UPDATE_BYTES: [u8; 16] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x8b, 0x81, 0xd4, 0x01, 0x00, 0x00, 0x85, 0xc0, 0x7e, 0x4a];
+/// The player's character (a pointer), the slot of its "your skeleton?" method and where its size stands.
+const PLAYER: usize = 0x0AB5_6E38;
+const SKELETON_OF: usize = 0xA8;
+const SIZE: usize = 0x40 + 0x1C;
+
+/// From the eyes to the Game Boy (metres), and how far below straight ahead it is held (radians).
+const FAR: f32 = 0.32;
+const DOWN: f32 = 0.663;
+/// On a leaning motorbike or a slope the Game Boy is turned level again, by this much at most (radians).
+const LEAN: f32 = 0.6;
+/// ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS.
+const OFFSET_IN_WORLD: u64 = 0x4F1E_D7B7_E766_0CD7;
+/// The eyes seen from the head bone (metres, ahead and up).
+const EYES: [f32; 2] = [0.025, 0.025];
+/// Where the phone's model has its origin in the Game Boy's space (metres).
+const ORIGIN: V = [0.0, 0.0137, -0.0075];
+/// Seconds to take hold and to let go, and how quickly the thumbs and the whole pose follow.
+const TAKE: f32 = 0.45;
+const LEAVE: f32 = 0.28;
+const THUMB: f32 = 0.024;
+const FOLLOW: f32 = 0.35;
+/// A tapped button is shown pressed for at least this long (seconds).
+const TAP: f32 = 0.075;
+/// The script thread has to say "still wanted" at least this often (milliseconds).
+const BEAT: u64 = 400;
+
+/// What the thumbs can be on besides at rest, as Game Boy keys, in the order of the poses below.
+const RIGHT_KEYS: [u16; 3] = [16, 32, 128];
+const LEFT_KEYS: [u16; 5] = [4, 8, 2, 1, 64];
+
+/// Numbers per hand: place (3), turn (4), elbow (1), fingers (4 x 4), then 5 per thumb pose.
+const HAND: usize = 24;
+pub const NUMBERS: usize = 2 * HAND + 5 * (2 + RIGHT_KEYS.len() + LEFT_KEYS.len());
+
+include!("holds.rs");
+
+pub type V = [f32; 3];
+type Q = [f32; 4];
+/// Three columns.
+type M = [V; 3];
+
+pub fn dot(a: V, b: V) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub fn cross(a: V, b: V) -> V {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn add(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn times(a: V, k: f32) -> V {
+    a.map(|x| x * k)
+}
+pub fn unit(a: V) -> V {
+    times(a, 1.0 / dot(a, a).sqrt().max(1e-9))
+}
+fn turn(m: &M, v: V) -> V {
+    std::array::from_fn(|r| m[0][r] * v[0] + m[1][r] * v[1] + m[2][r] * v[2])
+}
+fn mul(a: &M, b: &M) -> M {
+    b.map(|c| turn(a, c))
+}
+/// a's inverse times b.
+fn from(a: &M, b: &M) -> M {
+    b.map(|c| [dot(a[0], c), dot(a[1], c), dot(a[2], c)])
+}
+fn matrix(q: Q) -> M {
+    let [x, y, z, w] = q;
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)],
+        [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)],
+        [2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+fn quat(m: &M) -> Q {
+    let t = m[0][0] + m[1][1] + m[2][2];
+    let q = if t > 0.0 {
+        let s = (t + 1.0).sqrt() * 2.0;
+        [(m[1][2] - m[2][1]) / s, (m[2][0] - m[0][2]) / s, (m[0][1] - m[1][0]) / s, s / 4.0]
+    } else {
+        let i = if m[0][0] >= m[1][1] && m[0][0] >= m[2][2] { 0 } else if m[1][1] >= m[2][2] { 1 } else { 2 };
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        let s = (1.0 + m[i][i] - m[j][j] - m[k][k]).max(1e-9).sqrt() * 2.0;
+        let mut q = [0.0; 4];
+        q[i] = s / 4.0;
+        q[j] = (m[i][j] + m[j][i]) / s;
+        q[k] = (m[i][k] + m[k][i]) / s;
+        q[3] = (m[j][k] - m[k][j]) / s;
+        q
+    };
+    whole(q)
+}
+fn whole(q: Q) -> Q {
+    let l = q.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+    q.map(|x| x / l)
+}
+fn product(a: Q, b: Q) -> Q {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+/// A turn given by its axis times its angle.
+fn about(v: V) -> Q {
+    let a = dot(v, v).sqrt();
+    let k = if a > 1e-6 { (a / 2.0).sin() / a } else { 0.5 };
+    [v[0] * k, v[1] * k, v[2] * k, (a / 2.0).cos()]
+}
+/// `part` of the way from a to b.
+fn mix(a: Q, b: Q, part: f32) -> Q {
+    let same = if (0..4).map(|i| a[i] * b[i]).sum::<f32>() < 0.0 { -part } else { part };
+    whole(std::array::from_fn(|i| a[i] * (1.0 - part) + b[i] * same))
+}
+fn joaat(name: &str) -> u32 {
+    let mut h = 0u32;
+    for c in name.bytes() {
+        h = h.wrapping_add(u32::from(c.to_ascii_lowercase()));
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// The left side is worked out in a mirror (x -> -x), where it is a right hand; its bones have z reversed.
+fn mirrored(v: V) -> V {
+    [-v[0], v[1], v[2]]
+}
+fn other_bone(q: Q) -> Q {
+    [-q[0], -q[1], q[2], q[3]]
+}
+
+/// A bone: where it is in the title's list, and its place and turn at rest, seen from its parent.
+#[derive(Clone, Copy, Default)]
+struct Bone {
+    slot: usize,
+    turn: Q,
+    place: V,
+}
+
+/// One arm with the hand's grip, ready to use.
+struct Arm {
+    left: bool,
+    /// The slot of the bone the collarbone hangs on.
+    base: usize,
+    clavicle: Bone,
+    upper: Bone,
+    fore: Bone,
+    hand: Bone,
+    wrist: [Option<usize>; 3],
+    /// The hand's place and turn in the Game Boy's space, and how far out the elbow is.
+    at: V,
+    turn: M,
+    elbow: f32,
+    /// The fingers' turns, which never change, and the thumb's three bones in each of its poses.
+    fingers: Vec<(Bone, Q)>,
+    thumb: [Bone; 3],
+    poses: Vec<[Q; 3]>,
+}
+
+/// The character's skeleton as far as it is needed.
+struct Rig {
+    skel: usize,
+    count: u32,
+    slots: i32,
+    /// The character is this much larger than its skeleton.
+    size: f32,
+    head: usize,
+    arms: [Arm; 2],
+    /// The bone the handheld hangs on, in the right hand and in the left one.
+    held: [Bone; 2],
+}
+
+/// What goes on from frame to frame.
+struct Live {
+    last: Instant,
+    /// How much of the pose is ours, 0 to 1.
+    part: f32,
+    /// The eyes and the way the shoulders face, following smoothly.
+    eye: Option<(V, [f32; 2])>,
+    /// How much each thumb pose counts.
+    thumbs: [[f32; 6]; 2],
+    /// Seconds each key is still shown pressed.
+    shown: [f32; 8],
+}
+
+static HOST: OnceLock<Host> = OnceLock::new();
+static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static HOOK: AtomicU64 = AtomicU64::new(0);
+/// The skeleton to work on; 0 = none.
+static SKEL: AtomicUsize = AtomicUsize::new(0);
+static RIG: Mutex<Option<Arc<Rig>>> = Mutex::new(None);
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+static WANTED: AtomicBool = AtomicBool::new(false);
+/// The handheld is in the left hand.
+static LEFT: AtomicBool = AtomicBool::new(false);
+/// The pose comes and goes at once, not gently.
+static AT_ONCE: AtomicBool = AtomicBool::new(false);
+/// The world's way up as the character's own space sees it (f32 bits).
+static UP: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(1f32.to_bits())];
+/// When the script thread last ticked (milliseconds since `now_ms` was first asked).
+static TICKED: AtomicU64 = AtomicU64::new(0);
+/// `Live::part` for the other threads (f32 bits).
+static PART: AtomicU32 = AtomicU32::new(0);
+/// The Game Boy's keys that are down, and those pressed since the last frame.
+static DOWN_NOW: AtomicU16 = AtomicU16::new(0);
+static PRESSED: AtomicU16 = AtomicU16::new(0);
+
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The keys the Game Boy sees now (any thread).
+pub fn press(keys: u16) {
+    let was = DOWN_NOW.swap(keys, Ordering::Relaxed);
+    PRESSED.fetch_or(keys & !was, Ordering::Relaxed);
+}
+
+/// The elbow and the turns of both arm bones that bring the hand to `goal`; a right arm.
+fn reach(shoulder: V, goal: V, (upper, fore): (f32, f32), out: f32) -> (M, M) {
+    let way = sub(goal, shoulder);
+    let far = dot(way, way).sqrt();
+    let u = times(way, 1.0 / far.max(1e-6));
+    let d = far.clamp((upper - fore).abs() + 1e-3, (upper + fore) * 0.995);
+    let c = ((upper * upper + d * d - fore * fore) / (2.0 * upper * d)).clamp(-1.0, 1.0);
+    let pole = [out.sin(), -0.15, -out.cos()];
+    let p = unit(sub(pole, times(u, dot(pole, u))));
+    let elbow = add(times(u, upper * c), times(p, upper * (1.0 - c * c).max(0.0).sqrt()));
+    let x = unit(elbow);
+    let f = unit(sub(times(u, d), elbow));
+    let z = unit(cross(x, f));
+    ([x, cross(z, x), z], [f, cross(z, f), z])
+}
+
+/// How the Game Boy is held by someone who faces `ahead`: its back away from the eyes, its lower edge level
+/// in the world, whose way up is `up`.
+fn held_level(ahead: [f32; 2], up: V) -> M {
+    let into = [ahead[0] * DOWN.cos(), ahead[1] * DOWN.cos(), -DOWN.sin()];
+    let right = [ahead[1], -ahead[0], 0.0];
+    let lift = cross(right, into);
+    let level = cross(into, up);
+    let lean = dot(level, lift).atan2(dot(level, right)).clamp(-LEAN, LEAN);
+    let right = add(times(right, lean.cos()), times(lift, lean.sin()));
+    [right, into, cross(right, into)]
+}
+
+/// Three bones' turns and the hand's, in the character's space.
+struct Reached {
+    clavicle: M,
+    upper: M,
+    fore: M,
+    hand: M,
+    /// Where the hand is, and where it should be (the arm may be too short).
+    wrist: V,
+    goal: V,
+}
+
+impl Arm {
+    fn shoulder(&self, base: &(M, V)) -> (M, V) {
+        let turned = mul(&base.0, &matrix(self.clavicle.turn));
+        (turned, add(add(base.1, turn(&base.0, self.clavicle.place)), turn(&turned, self.upper.place)))
+    }
+
+    /// Leads the hand to the Game Boy at `toy` (its turn and the middle of its front).
+    fn lead(&self, base: &(M, V), toy: &(M, V)) -> Reached {
+        let (clavicle, mut shoulder) = self.shoulder(base);
+        let (mut t, mut c) = *toy;
+        if self.left {
+            shoulder = mirrored(shoulder);
+            c = mirrored(c);
+            t = [times(mirrored(t[0]), -1.0), mirrored(t[1]), mirrored(t[2])];
+        }
+        let goal = add(c, turn(&t, self.at));
+        let mut hand = mul(&t, &self.turn);
+        let lengths = (self.fore.place[0], self.hand.place[0]);
+        let (mut upper, mut fore) = reach(shoulder, goal, lengths, self.elbow);
+        if self.left {
+            for m in [&mut upper, &mut fore, &mut hand] {
+                *m = [mirrored(m[0]), mirrored(m[1]), times(mirrored(m[2]), -1.0)];
+            }
+        }
+        let start = self.shoulder(base).1;
+        let wrist = add(add(start, times(upper[0], lengths.0)), times(fore[0], lengths.1));
+        Reached { clavicle, upper, fore, hand, wrist, goal: if self.left { mirrored(goal) } else { goal } }
+    }
+}
+
+/// The title's list of bones for one frame.
+struct Pose {
+    at: usize,
+    slots: usize,
+}
+
+impl Pose {
+    /// # Safety
+    /// `slot` is one of the list's.
+    unsafe fn world(&self, slot: usize) -> (M, V) {
+        let d = unsafe { ((self.at + (self.slots + 1 + slot) * 48) as *const [f32; 12]).read_unaligned() };
+        (matrix([d[0], d[1], d[2], d[3]]), [d[4], d[5], d[6]])
+    }
+
+    /// Moves a bone `part` of the way to a turn and a place seen from its parent.
+    ///
+    /// # Safety
+    /// As `world`; the title isn't using the list.
+    unsafe fn put(&self, slot: usize, q: Q, place: Option<V>, part: f32) {
+        let at = (self.at + slot * 48) as *mut [f32; 12];
+        let mut d = unsafe { at.read_unaligned() };
+        let q = mix([d[0], d[1], d[2], d[3]], q, part);
+        d[..4].copy_from_slice(&q);
+        if let Some(p) = place {
+            for i in 0..3 {
+                d[4 + i] += (p[i] - d[4 + i]) * part;
+            }
+        }
+        unsafe { at.write_unaligned(d) }
+    }
+}
+
+/// Lays both arms over the frame the title has just posed.
+///
+/// # Safety
+/// Called from the title's job for `rig.skel`, after the title's own part.
+unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
+    let seconds = live.last.elapsed().as_secs_f32();
+    live.last = Instant::now();
+    if seconds > 0.5 {
+        live.eye = None;
+    }
+    let seconds = seconds.min(0.1);
+    let wanted = WANTED.load(Ordering::Relaxed) && now_ms().saturating_sub(TICKED.load(Ordering::Relaxed)) < BEAT;
+    let step = if AT_ONCE.load(Ordering::Relaxed) { 1.0 } else { seconds / if wanted { TAKE } else { LEAVE } };
+    live.part = (live.part + if wanted { step } else { -step }).clamp(0.0, 1.0);
+    PART.store(live.part.to_bits(), Ordering::Relaxed);
+    if live.part <= 0.0 {
+        live.eye = None;
+        return;
+    }
+    let part = live.part * live.part * (3.0 - 2.0 * live.part);
+    let pose = unsafe {
+        let (count, slots) = (((rig.skel + 0x1D4) as *const u32).read_unaligned(), ((rig.skel + 0x1D8) as *const i32).read_unaligned());
+        let at = (rig.skel as *const usize).read_unaligned();
+        if count != rig.count || slots != rig.slots || at == 0 {
+            return;
+        }
+        Pose { at, slots: slots as usize }
+    };
+    let bases = rig.arms.each_ref().map(|a| unsafe { pose.world(a.base) });
+    let shoulders = [rig.arms[0].shoulder(&bases[0]).1, rig.arms[1].shoulder(&bases[1]).1];
+    let across = sub(shoulders[0], shoulders[1]);
+    let l = across[0].hypot(across[1]).max(1e-6);
+    let head = unsafe { pose.world(rig.head).1 };
+    // Shoulders an arm's length apart and all of it near the character's middle, or this isn't a pose.
+    let near = |p: &V| p.iter().all(|x| x.abs() < 3.0);
+    if !(0.1..0.8).contains(&l) || !near(&head) || !shoulders.iter().all(near) {
+        live.eye = None;
+        return;
+    }
+    let ahead = [-across[1] / l, across[0] / l];
+    let follow = 1.0 - (-seconds / FOLLOW).exp();
+    let (eye, ahead) = match live.eye {
+        None => (head, ahead),
+        Some((e, a)) => {
+            let a = [a[0] + (ahead[0] - a[0]) * follow, a[1] + (ahead[1] - a[1]) * follow];
+            let l = a[0].hypot(a[1]).max(1e-6);
+            (add(e, times(sub(head, e), follow)), [a[0] / l, a[1] / l])
+        }
+    };
+    live.eye = Some((eye, ahead));
+    let k = 1.0 / rig.size;
+    let toy = held_level(ahead, UP.each_ref().map(|x| f32::from_bits(x.load(Ordering::Relaxed))));
+    let eyes = add(eye, times([ahead[0] * EYES[0], ahead[1] * EYES[0], EYES[1]], k));
+    let mut at = (toy, add(eyes, times(toy[1], FAR * k)));
+
+    // Which keys the thumbs show.
+    let now = DOWN_NOW.load(Ordering::Relaxed) | PRESSED.swap(0, Ordering::Relaxed);
+    let mut keys = 0u16;
+    for (i, s) in live.shown.iter_mut().enumerate() {
+        *s = if now & (1 << i) != 0 { TAP.max(*s) } else { (*s - seconds).max(0.0) };
+        keys |= u16::from(*s > 0.0) << i;
+    }
+    let quick = 1.0 - (-seconds / THUMB).exp();
+    // The hand that carries the handheld goes first, the other one to where it really is.
+    let carries = usize::from(LEFT.load(Ordering::Relaxed));
+    for side in [carries, 1 - carries] {
+        let arm = &rig.arms[side];
+        let r = arm.lead(&bases[side], &at);
+        let to = |parent: &M, m: &M| quat(&from(parent, m));
+        let wrist = to(&r.fore, &r.hand);
+        unsafe {
+            pose.put(arm.clavicle.slot, arm.clavicle.turn, Some(arm.clavicle.place), part);
+            pose.put(arm.upper.slot, to(&r.clavicle, &r.upper), Some(arm.upper.place), part);
+            pose.put(arm.fore.slot, to(&r.upper, &r.fore), Some(arm.fore.place), part);
+            pose.put(arm.hand.slot, wrist, Some(arm.hand.place), part);
+            // The bones that spread the wrist's turn along the forearm.
+            let turned = 2.0 * wrist[0].atan2(wrist[3]);
+            let turned = if turned > std::f32::consts::PI { turned - std::f32::consts::TAU } else if turned < -std::f32::consts::PI { turned + std::f32::consts::TAU } else { turned };
+            for (slot, share) in arm.wrist.iter().zip([0.905, 0.5, 0.27]) {
+                if let Some(slot) = slot {
+                    pose.put(*slot, about([turned * share, 0.0, 0.0]), None, part);
+                }
+            }
+            for (bone, q) in &arm.fingers {
+                pose.put(bone.slot, *q, Some(bone.place), part);
+            }
+        }
+        // The thumb: a blend of its poses, all of it on whatever is pressed.
+        let want: &[u16] = if arm.left { &LEFT_KEYS } else { &RIGHT_KEYS };
+        let down = want.iter().filter(|k| keys & **k != 0).count();
+        let w = &mut live.thumbs[side];
+        for (i, w) in w.iter_mut().enumerate() {
+            let goal = match i {
+                0 => f32::from(u8::from(down == 0)),
+                i if i <= want.len() && keys & want[i - 1] != 0 => 1.0 / down as f32,
+                _ => 0.0,
+            };
+            *w += (goal - *w) * quick;
+        }
+        for (b, bone) in arm.thumb.iter().enumerate() {
+            let mut q = [0.0f32; 4];
+            let first = arm.poses[0][b];
+            for (p, w) in arm.poses.iter().zip(*w) {
+                let s = if (0..4).map(|i| p[b][i] * first[i]).sum::<f32>() < 0.0 { -w } else { w };
+                for i in 0..4 {
+                    q[i] += p[b][i] * s;
+                }
+            }
+            unsafe { pose.put(bone.slot, whole(q), Some(bone.place), part) }
+        }
+        if side == carries {
+            // The handheld seen from this hand.
+            let turned = from(&r.hand, &at.0);
+            let place = |p: V| {
+                let d = sub(add(at.1, turn(&at.0, p)), r.goal);
+                r.hand.map(|axis| dot(axis, d))
+            };
+            unsafe { pose.put(rig.held[side].slot, quat(&turned), Some(place(times(ORIGIN, k))), part) }
+            at = (at.0, add(at.1, sub(r.wrist, r.goal)));
+        }
+    }
+    // SAFETY: the title's own routine on its own skeleton, as the job itself calls it.
+    unsafe {
+        let update: extern "win64" fn(usize) = std::mem::transmute(h.title_base() + UPDATE);
+        update(rig.skel);
+    }
+}
+
+unsafe extern "win64" fn job(a: usize, b: usize, c: usize, d: usize) -> usize {
+    // SAFETY: the title's own job (through any other mod's hook) and its own arguments; it reads this too.
+    let (skel, r) = unsafe {
+        let skel = ((a + 0x30) as *const usize).read_unaligned();
+        let f: unsafe extern "win64" fn(usize, usize, usize, usize) -> usize = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
+        (skel, f(a, b, c, d))
+    };
+    if skel != 0
+        && skel == SKEL.load(Ordering::Acquire)
+        && let Some(h) = HOST.get()
+        && let Some(rig) = lock(&RIG).clone().filter(|r| r.skel == skel)
+    {
+        let mut live = lock(&LIVE);
+        let live = live.get_or_insert_with(|| Live { last: Instant::now(), part: 0.0, eye: None, thumbs: [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]; 2], shown: [0.0; 8] });
+        // SAFETY: the title has just posed this skeleton on this thread.
+        if h.memory_ext().run_guarded(|| unsafe { lay(h, &rig, live) }).is_err() {
+            SKEL.store(0, Ordering::Release);
+        }
+    }
+    r
+}
+
+fn hook(h: &Host) -> Result<(), String> {
+    if HOOK.load(Ordering::Acquire) != 0 {
+        return Ok(());
+    }
+    let _ = HOST.set(*h);
+    let base = h.title_base();
+    let own = |at: usize, want: &[u8]| {
+        let mut b = vec![0u8; want.len()];
+        let t = &h.raw().detours_more;
+        // SAFETY: the host fills `b` with the title's own bytes.
+        unsafe { (t.original_bytes)(t.ctx, base + at, b.as_mut_ptr(), b.len()) && b == want }
+    };
+    if !own(JOB, &JOB_BYTES) || !own(UPDATE, &UPDATE_BYTES) {
+        return Err("not the game version it was made for".into());
+    }
+    let desc = DetourDesc {
+        size: DetourDesc::SIZE_V1_6,
+        flags: 0,
+        target: base + JOB,
+        expected: std::ptr::null(),
+        expected_len: 0,
+        detour: job as *const () as usize,
+        out_original: ORIGINAL.as_ptr(),
+    };
+    let mut handle = 0u64;
+    let t = &h.raw().detours;
+    // SAFETY: `job` has the job's signature; `ORIGINAL` is set before the detour goes live.
+    let code = unsafe { (t.install)(t.ctx, &raw const desc, &raw mut handle) };
+    if code != HOOK_OK {
+        return Err(format!("the hook was refused ({code})"));
+    }
+    HOOK.store(handle, Ordering::Release);
+    Ok(())
+}
+
+/// Lets go at once and takes the hook out.
+pub fn stop(h: &Host) {
+    WANTED.store(false, Ordering::Relaxed);
+    SKEL.store(0, Ordering::Release);
+    let handle = HOOK.swap(0, Ordering::AcqRel);
+    if handle != 0 {
+        let t = &h.raw().detours;
+        // SAFETY: our own handle.
+        unsafe { (t.remove)(t.ctx, handle) };
+    }
+}
+
+fn read<const N: usize>(h: &Host, at: usize) -> Option<[u8; N]> {
+    let mut b = [0u8; N];
+    (at != 0 && h.memory().read(at, &mut b)).then_some(b)
+}
+fn pointer(h: &Host, at: usize) -> Option<usize> {
+    read::<8>(h, at).map(|b| u64::from_le_bytes(b) as usize).filter(|p| *p > 0xFFFF)
+}
+
+impl Rig {
+    /// Learns the player's skeleton (script thread).
+    fn read(h: &Host, ped: usize, skel: usize) -> Option<Self> {
+        let u32_at = |at: usize| read::<4>(h, at).map(u32::from_le_bytes);
+        let data = pointer(h, skel + 0x18)?;
+        let (count, slots) = (u32_at(skel + 0x1D4)?, u32_at(skel + 0x1D8)? as i32);
+        let bones = usize::from(u16::from_le_bytes(read::<2>(h, data + 0x6C)?));
+        let table = u32_at(data + 0x18)? as usize;
+        if !(1..=4096).contains(&slots) || !(100..=4096).contains(&bones) || !(1..=16384).contains(&table) || count > 8192 {
+            return None;
+        }
+        let list = |at: usize, bytes: usize| {
+            let mut b = vec![0u8; bytes];
+            h.memory().read(at, &mut b).then_some(b)
+        };
+        let names = list(pointer(h, data + 0x20)?, table * 8)?;
+        let rest = list(pointer(h, data + 0x28)?, bones * 0x50)?;
+        let parents = list(pointer(h, data + 0x40)?, bones * 2)?;
+        let where_ = list(pointer(h, skel)? + (2 * slots as usize + 1) * 48, bones * 2)?;
+        let slot = |i: usize| Some(i16::from_le_bytes([where_[2 * i], where_[2 * i + 1]])).filter(|s| *s >= 0 && i32::from(*s) < slots).map(|s| s as usize);
+        let index = |name: &str| {
+            let want = joaat(name).to_le_bytes();
+            names.chunks_exact(8).find(|c| c[..4] == want).map(|c| u32::from_le_bytes([c[4], c[5], c[6], c[7]]) as usize).filter(|i| *i < bones)
+        };
+        let bone = |name: &str| {
+            let i = index(name)?;
+            let f = |k: usize| f32::from_le_bytes(rest[i * 0x50 + 4 * k..][..4].try_into().unwrap());
+            Some(Bone { slot: slot(i)?, turn: [f(0), f(1), f(2), f(3)], place: [f(4), f(5), f(6)] })
+        };
+        let size = 1.0 + f32::from_le_bytes(read::<4>(h, ped + SIZE)?);
+        if !(0.7..1.3).contains(&size) {
+            return None;
+        }
+        let palm = bone("skel_r_finger11")?.place[0];
+        let numbers = HOLDS.iter().min_by(|a, b| (a.0 - palm).abs().total_cmp(&(b.0 - palm).abs())).map_or(&HOLDS[0].1[..], |h| &h.1[..]);
+        let arm = |left: bool, n: &[f32]| {
+            let name = |what: &str| format!("{}_{what}", if left { "l" } else { "r" });
+            let part = |what: &str| bone(&format!("skel_{}", name(what)));
+            let clavicle = index(&format!("skel_{}", name("clavicle")))?;
+            let up = usize::from(u16::from_le_bytes([parents[2 * clavicle], parents[2 * clavicle + 1]]));
+            let own = |q: Q| if left { other_bone(q) } else { q };
+            let bend = |a: f32| about([0.0, 0.0, -a]);
+            let mut fingers = Vec::new();
+            for f in 0..4 {
+                let a = &n[8 + 4 * f..][..4];
+                let joint = |j: usize| part(&format!("finger{}{j}", f + 1));
+                let root = joint(0)?;
+                fingers.push((root, root.turn));
+                fingers.push((joint(1)?, own(product(about([0.0, a[0], 0.0]), bend(a[1])))));
+                fingers.push((joint(2)?, own(bend(a[2]))));
+                fingers.push((joint(3)?, own(bend(a[3]))));
+            }
+            let thumb = [part("finger00")?, part("finger01")?, part("finger02")?];
+            // The thumb's own turn at rest, as a right hand's.
+            let first = own(thumb[0].turn);
+            let poses = n[HAND..].chunks_exact(5).map(|a| [own(product(first, about([a[0], a[1], a[2]]))), own(bend(a[3])), own(bend(a[4]))]).collect();
+            Some(Arm {
+                left,
+                base: slot(up)?,
+                clavicle: part("clavicle")?,
+                upper: part("upperarm")?,
+                fore: part("forearm")?,
+                hand: part("hand")?,
+                wrist: ["wrist01", "wrist02", "wrist03"].map(|w| bone(&format!("rb_{}", name(w))).map(|b| b.slot)),
+                at: [n[0], n[1], n[2]],
+                turn: matrix([n[3], n[4], n[5], n[6]]),
+                elbow: n[7],
+                fingers,
+                thumb,
+                poses,
+            })
+        };
+        let middle = HAND + 5 * (1 + RIGHT_KEYS.len());
+        let arms = [arm(false, numbers.get(..middle)?)?, arm(true, numbers.get(middle..NUMBERS)?)?];
+        Some(Self { skel, count, slots, size, head: bone("skel_head")?.slot, arms, held: [bone("ph_r_hand")?, bone("ph_l_hand")?] })
+    }
+}
+
+/// The world's way up in the character's space (script thread).
+fn up(h: &Host, [a, b]: [u64; 2]) -> Option<V> {
+    let height = |p: V| {
+        let [x, y, z] = p.map(|v| u64::from(v.to_bits()));
+        // SAFETY: called on the title's script thread; the arguments are plain values.
+        unsafe { h.natives().call::<2>(OFFSET_IN_WORLD, &[a, b, x | y << 32, z]) }.map(|r| f32::from_bits(r[1] as u32))
+    };
+    let foot = height([0.0; 3])?;
+    let up = [height([1.0, 0.0, 0.0])? - foot, height([0.0, 1.0, 0.0])? - foot, height([0.0, 0.0, 1.0])? - foot];
+    (0.9..1.1).contains(&dot(up, up)).then(|| unit(up))
+}
+
+/// The script thread's side.
+#[derive(Default)]
+pub struct Grip {
+    /// The character and skeleton in `RIG`.
+    of: (usize, usize),
+    /// Why it can't be done with this game or character; said once.
+    off: bool,
+}
+
+impl Grip {
+    /// Once per script tick; `on` = the handheld is out and in the hand of this character, `true` = in the
+    /// left one. `able` = the character is well.
+    pub fn tick(&mut self, h: &Host, on: Option<([u64; 2], bool)>, able: bool, at_once: bool) {
+        AT_ONCE.store(at_once, Ordering::Relaxed);
+        let held = on.is_some() && able && !self.off;
+        if let Some((ped, left)) = on {
+            LEFT.store(left, Ordering::Relaxed);
+            for (to, x) in UP.iter().zip(up(h, ped).unwrap_or([0.0, 0.0, 1.0])) {
+                to.store(x.to_bits(), Ordering::Relaxed);
+            }
+        }
+        TICKED.store(now_ms(), Ordering::Relaxed);
+        WANTED.store(held, Ordering::Relaxed);
+        if !able {
+            self.forget();
+            return;
+        }
+        if !held {
+            if self.of.1 != 0 && f32::from_bits(PART.load(Ordering::Relaxed)) <= 0.0 {
+                self.forget();
+            }
+            return;
+        }
+        let now = pointer(h, h.title_base() + PLAYER).and_then(|ped| {
+            let method = pointer(h, pointer(h, ped)? + SKELETON_OF)?;
+            // SAFETY: the character's own method, which only hands out a pointer; under the host's guard.
+            let skel = unsafe { h.memory().call_win64(method, &[ped as u64]) }.ok()? as usize;
+            (skel > 0xFFFF).then_some((ped, skel))
+        });
+        let Some(now) = now else {
+            self.forget();
+            return;
+        };
+        if now == self.of {
+            return;
+        }
+        self.forget();
+        let rig = hook(h).and_then(|()| Rig::read(h, now.0, now.1).ok_or_else(|| "an unknown skeleton".into()));
+        match rig {
+            Ok(rig) => {
+                h.log(LogLevel::Info, &format!("hands: ready, size {:.3}, {} bones", rig.size, rig.count));
+                *lock(&RIG) = Some(Arc::new(rig));
+                self.of = now;
+                WANTED.store(true, Ordering::Relaxed);
+                SKEL.store(now.1, Ordering::Release);
+            }
+            Err(why) => {
+                self.off = true;
+                WANTED.store(false, Ordering::Relaxed);
+                h.log(LogLevel::Warn, &format!("hands: the game's own pose stays, {why}"));
+            }
+        }
+    }
+
+    /// Lets go of the skeleton at once.
+    pub fn forget(&mut self) {
+        if self.of.1 == 0 {
+            return;
+        }
+        SKEL.store(0, Ordering::Release);
+        self.of = (0, 0);
+        *lock(&LIVE) = None;
+        PART.store(0, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: V, b: V, by: f32) -> bool {
+        dot(sub(a, b), sub(a, b)).sqrt() < by
+    }
+
+    fn arm(left: bool) -> Arm {
+        let z = if left { -1.0 } else { 1.0 };
+        let own = |q: Q| if left { other_bone(q) } else { q };
+        let bone = |turn: Q, place: V| Bone { slot: 0, turn, place };
+        Arm {
+            left,
+            base: 0,
+            clavicle: bone(own(whole([0.13, 0.75, -0.26, 0.6])), [-0.038, 0.063, -0.023 * z]),
+            upper: bone([0.0, 0.0, 0.0, 1.0], [0.166, 0.0, 0.0]),
+            fore: bone([0.0, 0.0, 0.0, 1.0], [0.2995, 0.0, 0.0]),
+            hand: bone([0.0, 0.0, 0.0, 1.0], [0.2588, 0.0, 0.0]),
+            wrist: [None; 3],
+            at: [0.08, 0.03, -0.128],
+            turn: matrix(whole([0.6, -0.3, 0.2, 0.7])),
+            elbow: 0.35,
+            fingers: Vec::new(),
+            thumb: [Bone::default(); 3],
+            poses: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_hand_arrives_where_the_grip_wants_it() {
+        for left in [false, true] {
+            let a = arm(left);
+            let base = (matrix(whole([0.1, 0.2, 0.68, 0.7])), [-0.05, 0.36, 0.29]);
+            let shoulder = a.shoulder(&base).1;
+            // Somewhere within reach, turned a little.
+            let toy = (matrix(whole([-0.3, 0.05, 0.02, 0.95])), add(shoulder, [if left { 0.15 } else { -0.15 }, 0.33, -0.05]));
+            let r = a.lead(&base, &toy);
+            let side = if left { mirrored(a.at) } else { a.at };
+            assert!(near(r.wrist, add(toy.1, turn(&toy.0, side)), 1e-4), "{left}: {:?}", r.wrist);
+            for m in [r.upper, r.fore, r.hand] {
+                assert!(near(cross(m[0], m[1]), m[2], 1e-4), "{left}: not a turn");
+            }
+            // The elbow bends the way elbows do: about its own z, forwards.
+            let bend = from(&r.upper, &r.fore);
+            assert!(bend[0][1] > 0.1 && bend[0][2].abs() < 1e-4, "{left}: {bend:?}");
+        }
+    }
+
+    #[test]
+    fn the_left_hand_is_the_right_one_in_a_mirror() {
+        let toy = (matrix(whole([-0.3, 0.0, 0.0, 0.95])), [0.0, 0.7, 0.2]);
+        let hands = [false, true].map(|left| {
+            let a = arm(left);
+            let base = (matrix([0.0, 0.0, 0.0, 1.0]), [0.0, 0.36, 0.29]);
+            a.lead(&base, &toy).hand
+        });
+        assert!(near(hands[0][0], mirrored(hands[1][0]), 1e-4) && near(hands[0][1], mirrored(hands[1][1]), 1e-4));
+    }
+
+    #[test]
+    fn the_game_boy_is_level_on_a_leaning_bike() {
+        let ahead = [0.6, 0.8];
+        let straight = held_level(ahead, [0.0, 0.0, 1.0]);
+        assert!(near(straight[0], [0.8, -0.6, 0.0], 1e-6) && straight[1][2] < -0.5 && straight[2][2] > 0.5);
+        for up in [[0.1, 0.0, 1.0], [-0.2, 0.1, 0.9], [0.0, 0.3, 1.0]].map(unit) {
+            let toy = held_level(ahead, up);
+            assert!(dot(toy[0], up).abs() < 1e-5, "{up:?}: not level");
+            assert!(near(toy[1], straight[1], 1e-6) && near(cross(toy[0], toy[1]), toy[2], 1e-5), "{up:?}: turned away");
+        }
+        // Upside down it stays with the hands.
+        assert!(dot(held_level(ahead, [0.0, 0.0, -1.0])[0], straight[0]) > 0.8);
+    }
+
+    #[test]
+    fn turns_come_back_from_matrices() {
+        for q in [[0.1, 0.2, 0.3, 0.9], [0.9, 0.1, -0.2, 0.05], [0.0, 0.95, 0.1, -0.1], [0.1, -0.1, 0.99, 0.0]] {
+            let q = whole(q);
+            let r = quat(&matrix(q));
+            assert!((0..4).map(|i| q[i] * r[i]).sum::<f32>().abs() > 0.9999, "{q:?} {r:?}");
+        }
+        assert_eq!(joaat("skel_r_hand"), joaat("SKEL_R_Hand"));
+    }
+
+    #[test]
+    fn every_hold_is_complete() {
+        for (palm, n) in &HOLDS {
+            assert!((0.04..0.1).contains(palm) && n.iter().all(|x| x.is_finite()));
+            for hand in [&n[..], &n[HAND + 5 * (1 + RIGHT_KEYS.len())..]] {
+                assert!((hand[3..7].iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-3);
+            }
+        }
+    }
+}

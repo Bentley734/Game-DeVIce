@@ -1,0 +1,149 @@
+# Digamma GBC for PengVIn
+
+A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) mod for the steely wheely automobiley (the car game): your character takes out a **Game Boy Color**, and you play your own cartridges on it. A port of Bentley734's [Digamma](https://github.com/Bentley734/Digamma-PC).
+
+![The character takes out the Game Boy Color, plays, looks closer and puts it away](docs/take-out.gif)
+
+- **A real Game Boy Color in the character's hands**, with your game running live on its screen. Put it away and your place is kept.
+- **Both hands hold it**, and the thumbs go to the D-pad, A, B, Select and Start as you press them. Both characters, on foot, in cars and on motorbikes.
+- **Six systems**: Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo and Genesis. You bring your own cartridge files; none are included.
+- **Zoom**: click the left stick for the next step, or use the right stick to zoom smoothly. The Game Boy stays square to the view and in the middle.
+- **A screen you can read anywhere**: how brightly it shines follows the light around you, day and night.
+- **20 shell colours and 10 display filters**, picked in the pause menu. No restart needed.
+- **Save states, Quick Resume, fast forward**, and cartridge clocks that keep real time.
+- **In the pause menu too** (with VISE installed), without your character.
+- **Extras for Pokémon Polished Crystal**: a save editor on the phone, and a Pokémon Center on every ATM.
+
+## Screenshots
+
+| In your hands | Closer |
+|---|---|
+| ![The Game Boy Color in both hands](docs/hands.jpg) | ![A closer zoom step](docs/close.jpg) |
+
+| Just the screen | The widest view |
+|---|---|
+| ![Zoomed in until the screen fills the view](docs/screen.jpg) | ![The widest view, with the character's shadow on the sand](docs/natural.jpg) |
+
+| On a motorbike | On the phone |
+|---|---|
+| ![On a motorbike](docs/bike.jpg) | ![The Game Boy Color's tile on the phone](docs/phone.jpg) |
+
+| From outside (a test camera, not a view of the mod) | In the pause menu (with VISE) |
+|---|---|
+| ![The character playing, seen over her shoulder](docs/outside.jpg) | ![In the pause menu](docs/pause.jpg) |
+
+![The 20 shell colours](docs/shells.jpg)
+
+## Download
+
+What's new: see [CHANGELOG.md](CHANGELOG.md).
+
+Get `digamma-gbc-<version>.zip` from [Releases](../../releases).
+
+## Requirements
+
+- PengVIn from 22 December 2026 or newer (mod ABI 1.7, the first one with phone apps). Tested on unstable 1d6b2fc.
+- Game version 1.0.2.1
+- Linux x86_64
+- Optional: **VISE** (0.9.1 or newer, from PengVIn's mod browser) for the Game Boy Color row in the pause menu.
+
+## Install
+
+1. Close the game.
+2. Extract the zip into `~/.local/share/PengVIn/mods/`. Make the `mods` folder if it's missing.
+3. Check that `~/.local/share/PengVIn/mods/digamma-gbc/mod.toml` exists.
+4. Start the game once, so that the mod makes its folders, and copy your cartridge files (not zipped) into `~/.local/share/PengVIn/mods/.pengvin/data/digamma-gbc/roms/`.
+5. Press **F6**, or open the phone and choose **Game Boy Color**.
+
+Or let the PengVIn Launcher build it: **Mods** → **Browse** → **Sources**, add this repository's link, choose **Digamma GBC** and press **Install**.
+
+## Controls
+
+| | Controller | Keyboard |
+|---|---|---|
+| Take it out | the phone's **Game Boy Color** tile | **F6**, or the phone |
+| Put it away | hold **L2 + R2** a moment | **F6** |
+| D-pad, A, B | D-pad or left stick, A, B | Arrows, X, Z |
+| Start, Select | Menu, View | Enter, Backspace |
+| L, R (GBA) | LB, RB | A, S |
+| Next zoom step | click the left stick | G |
+| Zoom smoothly | right stick up / down | Page Up / Page Down |
+| Handheld menu: save states, cartridges, restart | click the right stick | M or Esc |
+| Fast forward | R2 | Tab |
+
+SNES and Genesis buttons sit where they were on the real pads. On a keyboard: SNES X, Y, L and R are S, A, D and C; Genesis A, B and C are Z, X and C, its X, Y and Z are A, S and D.
+
+The buttons for taking it out, zoom and the handheld menu can be rebound in Pause → PengVIn → Mods. What puts it away is a setting of the mod.
+
+## Settings
+
+Pause → PengVIn → Mods → Digamma GBC:
+
+| | |
+|---|---|
+| Shell colour | 20 colours, default **Atomic Purple** |
+| Display filter | 10 looks, from plain to a grey Game Boy |
+| Screen brightness | 0.2 to 3, default **1** (what fits the light around you) |
+| Volume | default **0.8** |
+| Zoom when it opens | a fixed step, or the last one you used |
+| Put away with | **L2 + R2**, or another pair of buttons |
+
+## Pokémon Polished Crystal
+
+For [Polished Crystal 3.2.3](https://github.com/Rangi42/polishedcrystal), drawn with the cartridge's own letters, frames and sprites. Without that cartridge they say so and change nothing.
+
+| Bill's PC on the phone | A Pokémon Center on an ATM |
+|---|---|
+| ![Bill's PC on the phone](docs/bills-pc.jpg) | ![A Pokémon Center on an ATM](docs/center.jpg) |
+
+| The trade board | A Wonder Trade |
+|---|---|
+| ![The trade board](docs/board.jpg) | ![A Wonder Trade](docs/wonder.jpg) |
+
+| The way in: X on the bank's first page |
+|---|
+| ![The bank's page with the Poké Center button](docs/atm.jpg) |
+
+**Bill's PC**, a second tile on the phone, changes the game you're playing, or your saved game if none is running:
+
+- Items, balls, medicine, berries, TMs and HMs, key items, money, coins, Battle Points, candies and apricorns
+- Your party: heal, level, held item, nature, ability, shiny, friendship, best genes, hatch an egg soon
+- Any Pokémon for your party, with its level and form
+- Wild Pokémon on or off
+- **Take back** undoes your changes one by one. The last ten saves before a change are kept as files, too.
+- **Poké Center** marks the nearest one on the map
+
+**Pokémon Centers** are on all 246 ATMs. Use an ATM and press **X** (keyboard: Space) on the bank's first page:
+
+- **Heal** your party
+- **Trade board**: five offers a day from people around the state. The Pokémon you get has the level of yours, a nickname and something to hold, like the trades in the games.
+- **Wonder Trade**: give one, get one nobody knows before. Five a day: 60 % common, 27 % uncommon, 10 % rare, 3 % very rare. The day's luck is fixed, so loading an older save doesn't roll again.
+
+## Limits
+
+- The Game Boy *is* the phone: while it's out, the phone's model is reshaped in memory, and put back afterwards. Another phone of the same model close by changes for that time too, and the phone's own button hints stay on the screen.
+- Holding View and Menu together for two seconds quits the game. That's PengVIn's own shortcut.
+- A `.sav` from another emulator that has a clock at its end must be cut to its RAM size (32,768 bytes for most Pokémon games).
+- No game files are touched.
+
+## Uninstall
+
+Delete the `digamma-gbc` folder. Your saves stay in `~/.local/share/PengVIn/mods/.pengvin/data/digamma-gbc/`.
+
+## Building
+
+```sh
+cargo build --release   # target/release/libdigamma.so
+cargo test --release
+```
+
+Needs a C compiler. Put `libdigamma.so` next to `mod.toml` in a folder named `digamma-gbc`. `crates/pengvin-mod` is a copy of PengVIn's mod library (ABI 1.7), `upstream` has Digamma's emulator setup and the cores. The tests that need a Polished Crystal cartridge take its path from `DG_PK_ROM` and are skipped without it.
+
+## Credits and license
+
+- [Digamma](https://github.com/Bentley734/Digamma-PC) by Bentley734 (GPL-3.0): the original mod, its idea and its emulator setup. Cores: binjgb, mGBA, FCEUmm, LakeSnes and ClownMDEmu.
+- The model: ["Game Boy Color"](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by wikiti, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rebuilt with fewer polygons and repainted for the other shell colours.
+- How the characters' skeletons are laid out: KLVS (Villain Wear) and Z-ROX (Modmee).
+- [Polished Crystal](https://github.com/Rangi42/polishedcrystal) by Rangi and contributors, and the symbol file that tells where its data is.
+- Game Boy, Nintendo and Pokémon belong to their owners. Not affiliated with them, the game's makers or PengVIn. No cartridges, BIOS files or game files are included.
+- Code: GPL-3.0 (see `LICENSE`), like Digamma. `NOTICE.txt` lists every part with its origin and license.

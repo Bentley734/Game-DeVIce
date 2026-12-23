@@ -1,0 +1,22 @@
+# Digamma GBC for PengVIn: a port of Bentley734/Digamma-PC (GPL-3.0) as a native mod (ABI v1).
+[package]
+name = "digamma"
+version = "0.3.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pengvin-mod = { path = "crates/pengvin-mod" }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+panic = "unwind"
+
+[workspace]

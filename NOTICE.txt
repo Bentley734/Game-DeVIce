@@ -1,0 +1,46 @@
+Digamma GBC for PengVIn
+=======================
+
+Copyright of each part stays with its authors. The mod as a whole is free software under the GNU General Public License,
+version 3, like Digamma; see LICENSE. The library that comes out of the build also contains the emulator cores below, one of
+them under the GNU Affero General Public License version 3 (section 13 of both licences allows that).
+
+upstream/          Digamma for Windows v0.5.5 by Bentley734, GNU GPL version 3
+                   https://github.com/Bentley734/Digamma-PC
+                   Based on Digamma, https://github.com/Bentley734/Digamma
+                   Taken over: the emulator setup (emulation.c, gb_core.c, rom_library.c, save_file.c and their headers) and
+                   the adapters of the cores. Not included: its player, its phone adapter and its artwork.
+
+  upstream/vendor/binjgb/     Game Boy, Game Boy Color: binjgb by Ben Smith, MIT License
+                              https://github.com/binji/binjgb
+  upstream/cores/gba/         Game Boy Advance: mGBA 0.10.5 by Jeffrey Pfau and contributors, Mozilla Public License 2.0,
+                              with blip_buf (LGPL 2.1) and inih (BSD)
+                              https://github.com/mgba-emu/mgba
+  upstream/cores/nes/         NES: FCEUmm by its authors (upstream/Authors), GNU GPL version 2 or later
+                              https://github.com/libretro/libretro-fceumm
+  upstream/cores/snes/        Super Nintendo: LakeSnes by angelo-wf and contributors, MIT License
+                              https://github.com/dinkc64/LakeSnes
+  upstream/cores/genesis/     Genesis: ClownMDEmu by Clownacy, GNU AGPL version 3 or later
+                              https://github.com/Clownacy/clownmdemu-core
+                   Versions, changes and licence files: UPSTREAM.md and the licence files in each folder.
+
+src/access/        A way into the Game Boy core's memory and a cartridge clock that keeps real time. Compiled around the
+                   core's own files, which stay as they are.
+
+src/art/           The Game Boy Color model and its textures:
+                   "Game Boy Color" by wikiti, Creative Commons Attribution 4.0
+                   https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19
+                   https://creativecommons.org/licenses/by/4.0/
+                   Changed: rebuilt with fewer polygons, textures repainted for other shell colours.
+
+crates/pengvin-mod/  PengVIn's crate for native mods, GNU GPL version 3 or later
+                   https://iris.radicle.network/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b
+
+tests/demo.gbc     Digamma's own demo cartridge, made by its tests/make_demo_rom.py, GNU GPL version 3
+
+The addresses of Polished Crystal's data (src/pk/) come from the symbol file that its authors publish with each release:
+https://github.com/Rangi42/polishedcrystal. None of the cartridge's own data is in this repository; its letters, pictures
+and names are read from your own cartridge file.
+
+Game Boy, Nintendo and Pokemon are trademarks of their owners. This is an independent project. No cartridges, BIOS files or
+files of the game are included.

@@ -1,0 +1,31 @@
+#ifndef DIGAMMA_FCEUMM_NAMESPACE_H
+#define DIGAMMA_FCEUMM_NAMESPACE_H
+
+/* Bind the libretro entry points to this core when linked into Digamma. */
+#define retro_api_version fb_nes_retro_api_version
+#define retro_set_video_refresh fb_nes_retro_set_video_refresh
+#define retro_set_audio_sample fb_nes_retro_set_audio_sample
+#define retro_set_audio_sample_batch fb_nes_retro_set_audio_sample_batch
+#define retro_set_input_poll fb_nes_retro_set_input_poll
+#define retro_set_input_state fb_nes_retro_set_input_state
+#define retro_set_environment fb_nes_retro_set_environment
+#define retro_get_system_info fb_nes_retro_get_system_info
+#define retro_get_system_av_info fb_nes_retro_get_system_av_info
+#define retro_set_controller_port_device fb_nes_retro_set_controller_port_device
+#define retro_init fb_nes_retro_init
+#define retro_deinit fb_nes_retro_deinit
+#define retro_reset fb_nes_retro_reset
+#define retro_run fb_nes_retro_run
+#define retro_serialize_size fb_nes_retro_serialize_size
+#define retro_serialize fb_nes_retro_serialize
+#define retro_unserialize fb_nes_retro_unserialize
+#define retro_cheat_reset fb_nes_retro_cheat_reset
+#define retro_cheat_set fb_nes_retro_cheat_set
+#define retro_load_game fb_nes_retro_load_game
+#define retro_load_game_special fb_nes_retro_load_game_special
+#define retro_unload_game fb_nes_retro_unload_game
+#define retro_get_region fb_nes_retro_get_region
+#define retro_get_memory_data fb_nes_retro_get_memory_data
+#define retro_get_memory_size fb_nes_retro_get_memory_size
+
+#endif

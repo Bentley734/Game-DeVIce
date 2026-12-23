@@ -1,0 +1,9 @@
+binjgb v0.1.11
+https://github.com/binji/binjgb/tree/v0.1.11
+Source archive SHA-256 61f6cfd78b83c8808d442a86c1bdd13bb4eb70d1d5938f3f52597e3467c2cabf
+
+Digamma changes in emulator.c and emulator.h
+- Accept an original homebrew cartridge with an empty logo and a valid header checksum.
+- Reject unsupported and invalid cartridge headers before installing their memory map.
+- Report whether battery RAM exists and mark MBC2 RAM writes as dirty.
+- Return a load failure if the emulator allocation fails.

@@ -1,0 +1,8 @@
+# Vendored copy of PengVIn's pengvin-mod crate (ABI v1) from commit 1d6b2fc (0.3.1+, ABI 1.7), so this mod builds
+# the same way regardless of later PengVIn source updates.
+[package]
+name = "pengvin-mod"
+version = "0.3.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false

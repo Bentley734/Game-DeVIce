@@ -1,0 +1,178 @@
+//! Pad and keyboard to core key bits.
+
+use pengvin_mod::input::{self as inp, Input, Pad};
+use pengvin_mod::phone::{PRESS_ACCEPT, PRESS_BACK, PRESS_DOWN, PRESS_LEFT, PRESS_RIGHT, PRESS_UP};
+
+use crate::emu::{self, System};
+
+pub struct Raw {
+    pub pad: Pad,
+    vk: [bool; KEYS],
+}
+
+const KEYS: usize = 20;
+/// The last one, E, only tells that the player types: it is what opens a cash machine.
+const VKS: [u8; KEYS] = [0x26, 0x28, 0x25, 0x27, 0x58, 0x5A, 0x0D, 0x08, 0x41, 0x53, 0x44, 0x43, 0x1B, 0x09, 0xA1, 0x56, 0x21, 0x22, 0x20, 0x45];
+const K_UP: usize = 0;
+const K_DOWN: usize = 1;
+const K_LEFT: usize = 2;
+const K_RIGHT: usize = 3;
+const K_X: usize = 4;
+const K_Z: usize = 5;
+const K_ENTER: usize = 6;
+const K_BACK: usize = 7;
+const K_A: usize = 8;
+const K_S: usize = 9;
+const K_D: usize = 10;
+const K_C: usize = 11;
+const K_ESC: usize = 12;
+const K_TAB: usize = 13;
+const K_RSHIFT: usize = 14;
+const K_V: usize = 15;
+const K_CLOSER: usize = 16;
+const K_FARTHER: usize = 17;
+const K_SPACE: usize = 18;
+
+/// Which buttons of the pad put the handheld away (the setting's choices). None is one the systems use
+/// (the shoulder buttons: only on systems that have them), nor View + Menu: held, that ends PengVIn.
+pub const AWAY: [&str; 3] = ["L2 + R2", "L1 + R1", "None"];
+/// How far a trigger is pulled to count.
+const PULLED: f32 = 0.5;
+
+pub fn read(input: &Input) -> Raw {
+    Raw { pad: input.pad_state(0).unwrap_or_default(), vk: std::array::from_fn(|i| input.is_key_down(VKS[i])) }
+}
+
+impl Raw {
+    fn b(&self, bit: u32) -> bool {
+        self.pad.buttons & bit != 0
+    }
+
+    /// The handheld's menu key: Esc.
+    pub fn menu(&self) -> bool {
+        self.vk[K_ESC]
+    }
+
+    /// Closer (up to 1) or farther (down to -1).
+    pub fn zoom(&self) -> f32 {
+        let keys = f32::from(u8::from(self.vk[K_CLOSER])) - f32::from(u8::from(self.vk[K_FARTHER]));
+        let y = self.pad.right_y;
+        // Pushed mostly up or down, not a click that slipped.
+        let stick = if y.abs() > 0.35 && y.abs() > self.pad.right_x.abs() { y } else { 0.0 };
+        (keys + stick).clamp(-1.0, 1.0)
+    }
+
+    pub fn fast(&self) -> bool {
+        self.pad.right_trigger > PULLED && self.pad.left_trigger < PULLED || self.vk[K_TAB]
+    }
+
+    /// The buttons that put the handheld away, by the setting.
+    pub fn away(&self, which: u32) -> bool {
+        match which {
+            0 => self.pad.left_trigger > PULLED && self.pad.right_trigger > PULLED,
+            1 => self.b(inp::PAD_LEFT_SHOULDER) && self.b(inp::PAD_RIGHT_SHOULDER),
+            _ => false,
+        }
+    }
+
+    /// The presses on a page of the cash machine, as the phone's apps get theirs.
+    pub fn page(&self) -> u32 {
+        let bits = self.bits(None);
+        let mut out = 0;
+        for (on, press) in [
+            (bits & emu::UP != 0, PRESS_UP),
+            (bits & emu::DOWN != 0, PRESS_DOWN),
+            (bits & emu::LEFT != 0, PRESS_LEFT),
+            (bits & emu::RIGHT != 0, PRESS_RIGHT),
+            (self.b(inp::PAD_A) || self.vk[K_ENTER] || self.vk[K_X], PRESS_ACCEPT),
+            (self.b(inp::PAD_B) || self.vk[K_ESC] || self.vk[K_BACK] || self.vk[K_Z], PRESS_BACK),
+        ] {
+            if on {
+                out |= press;
+            }
+        }
+        out
+    }
+
+    /// The press that opens the Pokémon Center on the bank's page, where the title has no use for it.
+    pub fn extra(&self) -> bool {
+        self.b(inp::PAD_X) || self.vk[K_SPACE]
+    }
+
+    pub fn types(&self) -> bool {
+        self.vk.iter().any(|&k| k)
+    }
+
+    /// Is a button, trigger or key still down that the game would act on?
+    pub fn anything(&self) -> bool {
+        self.pad.buttons != 0 || self.pad.left_trigger.max(self.pad.right_trigger) > 0.05 || self.vk.iter().any(|&k| k)
+    }
+
+    pub fn bits(&self, system: Option<System>) -> u16 {
+        let mut out = 0;
+        let mut set = |on: bool, bit: u16| {
+            if on {
+                out |= bit;
+            }
+        };
+        set(self.b(inp::PAD_DPAD_UP) || self.pad.left_y > 0.5 || self.vk[K_UP], emu::UP);
+        set(self.b(inp::PAD_DPAD_DOWN) || self.pad.left_y < -0.5 || self.vk[K_DOWN], emu::DOWN);
+        set(self.b(inp::PAD_DPAD_LEFT) || self.pad.left_x < -0.5 || self.vk[K_LEFT], emu::LEFT);
+        set(self.b(inp::PAD_DPAD_RIGHT) || self.pad.left_x > 0.5 || self.vk[K_RIGHT], emu::RIGHT);
+        set(self.b(inp::PAD_MENU) || self.vk[K_ENTER], emu::START);
+        set(self.b(inp::PAD_VIEW) || self.vk[K_BACK] || self.vk[K_RSHIFT], emu::SELECT);
+        let (a, b, x, y) = (self.b(inp::PAD_A), self.b(inp::PAD_B), self.b(inp::PAD_X), self.b(inp::PAD_Y));
+        let (lb, rb) = (self.b(inp::PAD_LEFT_SHOULDER), self.b(inp::PAD_RIGHT_SHOULDER));
+        match system {
+            // Positions match the real SNES pad.
+            Some(System::Snes) => {
+                set(b || self.vk[K_X], emu::A);
+                set(a || self.vk[K_Z], emu::B);
+                set(y || self.vk[K_S], emu::TRI); // X
+                set(x || self.vk[K_A], emu::L3); // Y
+                set(lb || self.vk[K_D], emu::L2);
+                set(rb || self.vk[K_C], emu::R2);
+            }
+            // Six buttons: X A B on the bottom row, LB Y RB as X Y Z.
+            Some(System::Genesis) => {
+                set(x || self.vk[K_Z], emu::A);
+                set(a || self.vk[K_X], emu::B);
+                set(b || self.vk[K_C], emu::TRI); // C
+                set(lb || self.vk[K_A], emu::L2); // X
+                set(y || self.vk[K_S], emu::R2); // Y
+                set(rb || self.vk[K_D], emu::L3); // Z
+            }
+            _ => {
+                set(a || self.vk[K_X], emu::A);
+                set(b || x || self.vk[K_Z] || self.vk[K_V], emu::B);
+                set(lb || self.vk[K_A], emu::L2);
+                set(rb || self.vk[K_S], emu::R2);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pad(left_trigger: f32, right_trigger: f32, buttons: u32) -> Raw {
+        Raw { pad: Pad { buttons, left_trigger, right_trigger, ..Pad::default() }, vk: [false; KEYS] }
+    }
+
+    #[test]
+    fn both_triggers_put_it_away_and_the_right_one_alone_runs_faster() {
+        assert!(pad(1.0, 1.0, 0).away(0) && !pad(1.0, 1.0, 0).fast());
+        assert!(pad(0.0, 1.0, 0).fast() && !pad(0.0, 1.0, 0).away(0));
+        assert!(!pad(1.0, 0.0, 0).away(0) && !pad(1.0, 0.0, 0).fast());
+        let shoulders = inp::PAD_LEFT_SHOULDER | inp::PAD_RIGHT_SHOULDER;
+        assert!(pad(0.0, 0.0, shoulders).away(1) && !pad(0.0, 0.0, shoulders).away(0));
+        assert!(!pad(1.0, 1.0, shoulders).away(2));
+    }
+
+    #[test]
+    fn a_trigger_let_go_halfway_still_counts_as_held() {
+        assert!(pad(0.2, 0.0, 0).anything() && !pad(0.0, 0.0, 0).anything());
+    }
+}

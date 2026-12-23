@@ -1,0 +1,563 @@
+//! The emulator thread: owns the C cores (they are not thread safe), paces frames, keeps saves.
+
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use pengvin_mod::audio::Audio;
+
+use crate::pk::game::Memory;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Video {
+    rgba: *const u8,
+    width: u32,
+    height: u32,
+    pitch: usize,
+}
+
+type Sink = unsafe extern "C" fn(*const i16, usize, u32, u32);
+
+unsafe extern "C" {
+    fn digamma_rom_system(name: *const c_char) -> c_int;
+    fn digamma_load(system: c_int, rom: *const c_char, save: *const c_char) -> c_int;
+    fn digamma_load_message(system: c_int, status: c_int) -> *const c_char;
+    fn digamma_frame_with_video(keys: u16, draw_video: c_int);
+    fn digamma_set_audio_sink(sink: Option<Sink>);
+    fn digamma_frame_seconds() -> f64;
+    fn digamma_pixels() -> Video;
+    fn digamma_state_size() -> usize;
+    fn digamma_state_write(data: *mut u64, size: usize) -> c_int;
+    fn digamma_state_read(data: *const u64, size: usize) -> c_int;
+    fn digamma_save() -> c_int;
+    fn digamma_close();
+    fn digamma_gb_memory(work: *mut *mut u8, work_size: *mut usize, cartridge: *mut *mut u8, cartridge_size: *mut usize) -> c_int;
+    fn digamma_gb_touched();
+    fn digamma_gb_clock() -> c_int;
+    fn digamma_gb_clock_read(since: *mut i64, halted: *mut i64);
+    fn digamma_gb_clock_set(since: i64, halted: i64);
+}
+
+// Core key bits (emulation.h / digamma_controls.h). X/L2/R2/L3 are the "phone pad" inputs the
+// frontend remaps per system.
+pub const RIGHT: u16 = 1 << 0;
+pub const LEFT: u16 = 1 << 1;
+pub const UP: u16 = 1 << 2;
+pub const DOWN: u16 = 1 << 3;
+pub const A: u16 = 1 << 4;
+pub const B: u16 = 1 << 5;
+pub const SELECT: u16 = 1 << 6;
+pub const START: u16 = 1 << 7;
+pub const TRI: u16 = 1 << 8;
+pub const L2: u16 = 1 << 9;
+pub const R2: u16 = 1 << 10;
+pub const L3: u16 = 1 << 11;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum System {
+    Gb = 1,
+    Gba,
+    Nes,
+    Snes,
+    Genesis,
+}
+
+pub fn system_of(name: &str) -> Option<System> {
+    let c = CString::new(name).ok()?;
+    // SAFETY: a NUL-terminated string; the function only reads it.
+    match unsafe { digamma_rom_system(c.as_ptr()) } {
+        1 => Some(System::Gb),
+        2 => Some(System::Gba),
+        3 => Some(System::Nes),
+        4 => Some(System::Snes),
+        5 => Some(System::Genesis),
+        _ => None,
+    }
+}
+
+// ---- audio ------------------------------------------------------------------------------------
+
+struct Out {
+    audio: Audio,
+    volume: f32,
+    stream: u32,
+    format: (u32, u32),
+    muted: bool,
+}
+
+static OUT: OnceLock<Mutex<Out>> = OnceLock::new();
+
+fn out() -> Option<std::sync::MutexGuard<'static, Out>> {
+    OUT.get().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+unsafe extern "C" fn sink(samples: *const i16, frames: usize, rate: u32, channels: u32) {
+    let _ = std::panic::catch_unwind(|| {
+        if samples.is_null() || frames == 0 || !(1..=2).contains(&channels) {
+            return;
+        }
+        let Some(mut o) = out() else { return };
+        if o.muted {
+            return;
+        }
+        if o.format != (rate, channels) || o.stream == 0 {
+            if o.stream != 0 {
+                o.audio.stream_close(o.stream);
+            }
+            o.stream = o.audio.stream_open(rate, channels as u16, o.volume).unwrap_or(0);
+            o.format = (rate, channels);
+        }
+        if o.stream == 0 {
+            return;
+        }
+        // Keep latency bounded: drop this chunk if more than ~120 ms is already queued.
+        if o.audio.stream_queued(o.stream) > (rate * channels / 8) as usize {
+            return;
+        }
+        // SAFETY: the core hands `frames * channels` interleaved samples.
+        let pcm = unsafe { std::slice::from_raw_parts(samples, frames * channels as usize) };
+        let f: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
+        o.audio.stream_write(o.stream, &f);
+    });
+}
+
+pub fn set_volume(volume: f32) {
+    if let Some(mut o) = out() {
+        o.volume = volume;
+        if o.stream != 0 {
+            o.audio.stream_set_volume(o.stream, volume);
+        }
+    }
+}
+
+fn silence(muted: bool) {
+    if let Some(mut o) = out() {
+        if muted && o.stream != 0 {
+            o.audio.stream_flush(o.stream);
+        }
+        o.muted = muted;
+    }
+}
+
+// ---- machine ----------------------------------------------------------------------------------
+
+pub struct Frame {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub seq: u64,
+}
+
+pub static FRAME: Mutex<Frame> = Mutex::new(Frame { rgba: Vec::new(), width: 0, height: 0, seq: 0 });
+
+struct Loaded {
+    system: System,
+    state: PathBuf,
+    tag: [u8; 20],
+    /// The cartridge has a clock: where it is kept between sessions, and what stands there.
+    clock: Option<(PathBuf, Clock)>,
+}
+
+/// A cartridge's clock, which goes on in real time: when its count was 0 (Unix seconds), and the count at
+/// which the game has stopped it, or -1.
+type Clock = (i64, i64);
+
+fn read_clock(file: &Path) -> Option<Clock> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let mut n = text.split_whitespace().map(str::parse::<i64>);
+    Some((n.next()?.ok()?, n.next()?.ok()?))
+}
+
+/// The one loaded cartridge. Only the emulator thread may hold one.
+pub struct Machine {
+    data: PathBuf,
+    loaded: Option<Loaded>,
+    next: Instant,
+    autosave: Instant,
+}
+
+fn tag(rom: &[u8]) -> [u8; 20] {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in rom {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+    }
+    let mut t = [0u8; 20];
+    t[..4].copy_from_slice(b"DGS1");
+    t[4..12].copy_from_slice(&(rom.len() as u64).to_le_bytes());
+    t[12..].copy_from_slice(&h.to_le_bytes());
+    t
+}
+
+fn cpath(p: &Path) -> Result<CString, String> {
+    CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| "bad file name".to_owned())
+}
+
+impl Machine {
+    pub fn new(data: PathBuf, audio: Audio, volume: f32) -> Self {
+        let _ = OUT.set(Mutex::new(Out { audio, volume, stream: 0, format: (0, 0), muted: true }));
+        // SAFETY: `sink` lives as long as the library, which is never unloaded.
+        unsafe { digamma_set_audio_sink(Some(sink)) };
+        Self { data, loaded: None, next: Instant::now(), autosave: Instant::now() }
+    }
+
+    /// One without sound, for tests.
+    #[cfg(test)]
+    pub fn silent(data: PathBuf) -> Self {
+        Self { data, loaded: None, next: Instant::now(), autosave: Instant::now() }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.is_some()
+    }
+
+    /// `name` is relative to `<data>/roms`.
+    pub fn load(&mut self, name: &str, resume: bool) -> Result<(), String> {
+        self.unload();
+        FRAME.lock().unwrap_or_else(|e| e.into_inner()).width = 0;
+        let system = system_of(name).ok_or("unknown cartridge type")?;
+        let rom = self.data.join("roms").join(name);
+        let save = self.data.join("saves").join(format!("{name}.sav"));
+        let state = self.data.join("states").join(format!("{name}.state"));
+        for p in [&save, &state] {
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("can't make the save folder: {e}"))?;
+            }
+        }
+        let bytes = std::fs::read(&rom).map_err(|e| format!("can't read the cartridge: {e}"))?;
+        let (r, s) = (cpath(&rom)?, cpath(&save)?);
+        // SAFETY: emulator thread only; both strings are NUL terminated.
+        let status = unsafe { digamma_load(system as c_int, r.as_ptr(), s.as_ptr()) };
+        if status != 0 {
+            // SAFETY: returns a static string.
+            let msg = unsafe { CStr::from_ptr(digamma_load_message(system as c_int, status)) };
+            return Err(msg.to_string_lossy().into_owned());
+        }
+        self.loaded = Some(Loaded { system, state, tag: tag(&bytes), clock: None });
+        if resume {
+            let _ = self.load_state();
+        }
+        // SAFETY: emulator thread only.
+        if system == System::Gb && unsafe { digamma_gb_clock() } != 0 {
+            let file = self.data.join("saves").join(format!("{name}.clock"));
+            let kept = read_clock(&file);
+            if let Some((since, halted)) = kept {
+                // SAFETY: as above.
+                unsafe { digamma_gb_clock_set(since, halted) };
+            }
+            if let Some(l) = &mut self.loaded {
+                l.clock = Some((file, kept.unwrap_or_default()));
+            }
+        }
+        self.next = Instant::now();
+        Ok(())
+    }
+
+    /// Writes down how the cartridge's clock goes if the game has set it.
+    fn keep_clock(&mut self) {
+        let Some((file, kept)) = self.loaded.as_mut().and_then(|l| l.clock.as_mut()) else { return };
+        let mut now = (0, 0);
+        // SAFETY: emulator thread only.
+        unsafe { digamma_gb_clock_read(&mut now.0, &mut now.1) };
+        if now != *kept && std::fs::write(file, format!("{} {}\n", now.0, now.1)).is_ok() {
+            *kept = now;
+        }
+    }
+
+    pub fn save_state(&mut self) -> Result<(), String> {
+        let l = self.loaded.as_ref().ok_or("no cartridge")?;
+        // SAFETY: emulator thread only.
+        let size = unsafe { digamma_state_size() };
+        if size == 0 {
+            return Err("this core has no save states".into());
+        }
+        let mut buf = vec![0u64; size.div_ceil(8)];
+        // SAFETY: the buffer is 8-byte aligned and at least `size` bytes.
+        if unsafe { digamma_state_write(buf.as_mut_ptr(), size) } != 0 {
+            return Err("the state could not be captured".into());
+        }
+        let mut file = l.tag.to_vec();
+        file.extend(buf.iter().flat_map(|w| w.to_ne_bytes()).take(size));
+        let tmp = l.state.with_extension("tmp");
+        std::fs::write(&tmp, &file)
+            .and_then(|()| std::fs::rename(&tmp, &l.state))
+            .map_err(|e| format!("can't write the state: {e}"))
+    }
+
+    /// Was the game put away in the middle, i.e. is there something to resume?
+    pub fn has_state(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| l.state.is_file())
+    }
+
+    pub fn load_state(&mut self) -> Result<(), String> {
+        let l = self.loaded.as_ref().ok_or("no cartridge")?;
+        let file = std::fs::read(&l.state).map_err(|_| "no saved state".to_owned())?;
+        // SAFETY: emulator thread only.
+        let size = unsafe { digamma_state_size() };
+        if size == 0 || file.len() != 20 + size || file[..20] != l.tag {
+            return Err("that state belongs to another cartridge or version".into());
+        }
+        let mut buf = vec![0u64; size.div_ceil(8)];
+        for (w, c) in buf.iter_mut().zip(file[20..].chunks(8)) {
+            let mut b = [0u8; 8];
+            b[..c.len()].copy_from_slice(c);
+            *w = u64::from_ne_bytes(b);
+        }
+        // SAFETY: aligned buffer of `size` bytes written by this build for this cartridge.
+        match unsafe { digamma_state_read(buf.as_ptr(), size) } {
+            0 => Ok(()),
+            _ => Err("the state could not be restored".into()),
+        }
+    }
+
+    pub fn unload(&mut self) {
+        self.keep_clock();
+        if self.loaded.take().is_some() {
+            // SAFETY: emulator thread only.
+            unsafe {
+                digamma_save();
+                digamma_close();
+            }
+        }
+        silence(true);
+    }
+
+    /// Cartridge battery to disk (cheap when nothing changed).
+    pub fn flush(&mut self) {
+        self.keep_clock();
+        if self.loaded.is_some() {
+            // SAFETY: emulator thread only.
+            unsafe { digamma_save() };
+        }
+    }
+
+    /// The work and cartridge RAM of the loaded Game Boy cartridge, for `f` to read or change.
+    fn ram<R>(&mut self, f: impl FnOnce(&mut [u8], &mut [u8]) -> R) -> Option<R> {
+        self.loaded.as_ref().filter(|l| l.system == System::Gb)?;
+        let (mut work, mut cartridge) = ((std::ptr::null_mut(), 0), (std::ptr::null_mut(), 0));
+        // SAFETY: emulator thread only; the core gives its own two arrays, which live as long as it is loaded.
+        unsafe {
+            if digamma_gb_memory(&mut work.0, &mut work.1, &mut cartridge.0, &mut cartridge.1) == 0 || work.0.is_null() || cartridge.0.is_null() {
+                return None;
+            }
+            Some(f(std::slice::from_raw_parts_mut(work.0, work.1), std::slice::from_raw_parts_mut(cartridge.0, cartridge.1)))
+        }
+    }
+
+    pub fn memory(&mut self) -> Option<Memory> {
+        self.ram(|work, cartridge| Memory { wram: work.to_vec(), sram: cartridge.to_vec() })
+    }
+
+    /// Makes the memory `to`, if it still is `from`.
+    pub fn change(&mut self, from: &Memory, to: &Memory) -> bool {
+        let same = self.ram(|work, cartridge| {
+            let same = work == from.wram && cartridge == from.sram && work.len() == to.wram.len() && cartridge.len() == to.sram.len();
+            if same {
+                work.copy_from_slice(&to.wram);
+                cartridge.copy_from_slice(&to.sram);
+            }
+            same
+        });
+        if same == Some(true) && from.sram != to.sram {
+            // SAFETY: emulator thread only.
+            unsafe { digamma_gb_touched() };
+        }
+        same == Some(true)
+    }
+
+    pub fn pause(&mut self) {
+        silence(true);
+        self.next = Instant::now();
+    }
+
+    /// Runs the frames that are due (`speed` > 1 = fast forward) and publishes the last one.
+    pub fn run(&mut self, keys: u16, speed: u32) {
+        if self.loaded.is_none() {
+            return;
+        }
+        silence(speed > 1);
+        // SAFETY: emulator thread only, with a cartridge loaded.
+        let period = Duration::from_secs_f64(unsafe { digamma_frame_seconds() });
+        let now = Instant::now();
+        if now.saturating_duration_since(self.next) > period * 6 {
+            self.next = now; // fell behind (stall): don't race to catch up
+        }
+        let mut due = 0;
+        while self.next <= now && due < 4 {
+            self.next += period;
+            due += 1;
+        }
+        let total = due * speed;
+        for i in 0..total {
+            // SAFETY: as above.
+            unsafe { digamma_frame_with_video(keys, c_int::from(i + 1 == total)) };
+        }
+        if total > 0 {
+            self.publish();
+        }
+        if self.autosave.elapsed() > Duration::from_secs(10) {
+            self.autosave = now;
+            self.flush();
+        }
+    }
+
+    fn publish(&mut self) {
+        // SAFETY: borrowed until the next frame/load/close, all on this thread.
+        let v = unsafe { digamma_pixels() };
+        if v.rgba.is_null() || v.width == 0 || v.height == 0 || v.width > 1024 || v.height > 1024 {
+            return;
+        }
+        let mut f = FRAME.lock().unwrap_or_else(|e| e.into_inner());
+        let row = v.width as usize * 4;
+        f.rgba.resize(row * v.height as usize, 0);
+        for y in 0..v.height as usize {
+            // SAFETY: the core's frame has `height` rows of `pitch` bytes, each holding `row` pixels.
+            let src = unsafe { std::slice::from_raw_parts(v.rgba.add(y * v.pitch), row) };
+            f.rgba[y * row..(y + 1) * row].copy_from_slice(src);
+        }
+        f.rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        f.width = v.width;
+        f.height = v.height;
+        f.seq += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// There is only one of each core: one test at a time.
+    static CORES: Mutex<()> = Mutex::new(());
+
+    /// Digamma's own demo cartridge (tests/make_demo_rom.py): pictures, input, save states.
+    #[test]
+    fn demo_cartridge_runs_reacts_and_restores() {
+        let data = std::env::temp_dir().join(format!("digamma-test-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("roms")).unwrap();
+        std::fs::copy("tests/demo.gbc", data.join("roms/demo.gbc")).unwrap();
+        // Not `Machine::new`: there is no audio host here.
+        let _one = CORES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = Machine::silent(data.clone());
+        m.load("demo.gbc", false).unwrap();
+        let step = |m: &mut Machine, keys: u16| {
+            for _ in 0..30 {
+                // SAFETY: one test at a time, cartridge loaded.
+                unsafe { digamma_frame_with_video(keys, 1) };
+            }
+            m.publish();
+            FRAME.lock().unwrap().rgba.clone()
+        };
+        let idle = step(&mut m, 0);
+        assert_eq!(idle.len(), 160 * 144 * 4);
+        assert!(idle.chunks(4).any(|p| p != &idle[..4]), "picture is not blank");
+        m.save_state().unwrap();
+        let pressed = step(&mut m, A);
+        assert_ne!(idle, pressed, "A scrolls the background");
+        m.load_state().unwrap();
+        assert_eq!(step(&mut m, 0), idle, "the state restores the picture");
+        m.unload();
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// A cartridge that reads its clock into C000 (seconds, minutes, hours, days, flags) again and again, and sets the
+    /// hours to what stands at C010.
+    #[test]
+    fn the_cartridge_clock_keeps_real_time() {
+        const DAY: i64 = 86400;
+        let data = std::env::temp_dir().join(format!("digamma-clock-{}", std::process::id()));
+        for d in ["roms", "saves"] {
+            std::fs::create_dir_all(data.join(d)).unwrap();
+        }
+        let mut rom = std::fs::read("tests/demo.gbc").unwrap();
+        (rom[0x147], rom[0x149]) = (0x10, 3);
+        rom[0x14D] = rom[0x134..0x14D].iter().fold(0u8, |n, b| n.wrapping_sub(*b).wrapping_sub(1));
+        let code = "3E0A EA0000 AF EA10C0 AF EA0060 3C EA0060 2100C0 0608 78 EA0040 FA00A0 22 04 78 FE0D 20F2 FA10C0 B7 28DF 47 3E0A EA0040 78 EA00A0 AF EA10C0 18CF".replace(' ', "");
+        for i in 0..code.len() / 2 {
+            rom[0x150 + i] = u8::from_str_radix(&code[2 * i..2 * i + 2], 16).unwrap();
+        }
+        std::fs::write(data.join("roms/clock.gbc"), rom).unwrap();
+        let file = data.join("saves/clock.gbc.clock");
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let run = |m: &mut Machine| {
+            for _ in 0..30 {
+                // SAFETY: one test at a time, cartridge loaded.
+                unsafe { digamma_frame_with_video(0, 1) };
+            }
+            m.memory().unwrap().wram[..5].to_vec()
+        };
+        let _one = CORES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = Machine::silent(data.clone());
+        for (days, low, flags) in [(1, 1, 0), (300, 44, 1), (600, 88, 0x80)] {
+            std::fs::write(&file, format!("{} -1", now() - days * DAY - 2 * 3600 - 3 * 60 - 4)).unwrap();
+            m.load("clock.gbc", false).unwrap();
+            let r = run(&mut m);
+            assert!((4..9).contains(&r[0]) && r[1..] == [3, 2, low, flags], "{days}: {r:?}");
+        }
+        // The game sets the hours; the clock goes on from there, also when the Game Boy was off.
+        let was = m.memory().unwrap();
+        let mut to = was.clone();
+        to.wram[0x10] = 10;
+        assert!(m.change(&was, &to));
+        run(&mut m);
+        assert_eq!(run(&mut m)[2], 10);
+        m.unload();
+        let kept = read_clock(&file).unwrap();
+        assert!(((now() - kept.0) - (600 * DAY + 10 * 3600 + 3 * 60)).abs() < 12 && kept.1 == -1, "{kept:?}");
+        // Without a note of it, it starts at nothing.
+        std::fs::remove_file(&file).unwrap();
+        m.load("clock.gbc", false).unwrap();
+        assert_eq!(run(&mut m)[1..], [0, 0, 0, 0]);
+        m.unload();
+        assert!((now() - read_clock(&file).unwrap().0).abs() < 5);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// Playing without the game around it, step by step: DG_DATA, DG_ROM as below; goes on from the last state,
+    /// presses DG_KEYS ("keys*frames ..."), writes the last picture to DG_OUT, and keeps state and save.
+    #[test]
+    #[ignore]
+    fn drive() {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let mut m = Machine::silent(PathBuf::from(env("DG_DATA")));
+        m.load(&env("DG_ROM"), true).unwrap();
+        for part in env("DG_KEYS").split_whitespace() {
+            let (keys, frames) = part.split_once('*').unwrap();
+            for _ in 0..frames.parse::<u32>().unwrap() {
+                // SAFETY: single test thread, cartridge loaded.
+                unsafe { digamma_frame_with_video(keys.parse().unwrap(), 1) };
+            }
+        }
+        m.publish();
+        std::fs::write(env("DG_OUT"), &FRAME.lock().unwrap().rgba).unwrap();
+        if let Some(mem) = m.memory() {
+            std::fs::write(env("DG_OUT") + ".wram", mem.wram).unwrap();
+            std::fs::write(env("DG_OUT") + ".sram", mem.sram).unwrap();
+        }
+        m.save_state().unwrap();
+        m.unload();
+    }
+
+    /// Looking at one cartridge frame by frame: DG_DATA = a data folder with roms/ and states/, DG_ROM = the
+    /// cartridge, DG_KEYS = "keys*frames ..." (keys = a sum of core bits). Writes every frame to DG_OUT.
+    #[test]
+    #[ignore]
+    fn trace() {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let mut m = Machine::silent(PathBuf::from(env("DG_DATA")));
+        m.load(&env("DG_ROM"), !env("DG_RESUME").is_empty()).unwrap();
+        let mut out = Vec::new();
+        for part in env("DG_KEYS").split_whitespace() {
+            let (keys, frames) = part.split_once('*').unwrap();
+            for _ in 0..frames.parse::<u32>().unwrap() {
+                // SAFETY: single test thread, cartridge loaded.
+                unsafe { digamma_frame_with_video(keys.parse().unwrap(), 1) };
+                m.publish();
+                out.extend_from_slice(&FRAME.lock().unwrap().rgba);
+            }
+        }
+        std::fs::write(env("DG_OUT"), out).unwrap();
+        // Not `unload`: nothing of the player's is written.
+    }
+}

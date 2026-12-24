@@ -295,7 +295,7 @@ impl World {
             },
         );
     }
-    fn tick(&mut self, h: Host, phone: [u64; 2]) {
+    fn tick(&mut self, h: Host, phone: [u64; 2], free_look: bool) {
         if self.phone != phone {
             self.reset();
             self.phone = phone;
@@ -304,7 +304,7 @@ impl World {
             &h,
             Stage::Handset,
             LogLevel::Info,
-            "verified handset on build 1.0.2.1, starting grip and camera",
+            "verified handset on build 1.0.2.1, starting grip",
         );
         let Some(ped) =
             (unsafe { h.call::<2>(0x6471_F11F_F69D_8A77, &[]) }).filter(|p| (p[0] | p[1]) != 0)
@@ -345,15 +345,23 @@ impl World {
         // When the live model is unmodified the LCD zoom is already in the
         // phone picture. Frame the original phone once instead of zooming twice.
         let physical = self.swap.lit();
-        self.camera
-            .tick(&h, Some(phone), if physical { z } else { 1.95 }, true);
-        if !self.camera.is_on() {
-            self.once(
-                &h,
-                Stage::Camera,
-                LogLevel::Warn,
-                "handset camera unavailable, retrying camera creation",
-            );
+        // Only the scripted view changes. Keep the rig, arm targets, model
+        // and LCD live while the player moves or looks around.
+        if free_look {
+            if self.camera.is_on() {
+                self.camera.stop(&h);
+            }
+        } else {
+            self.camera
+                .tick(&h, Some(phone), if physical { z } else { 1.95 }, true);
+            if !self.camera.is_on() {
+                self.once(
+                    &h,
+                    Stage::Camera,
+                    LogLevel::Warn,
+                    "handset camera unavailable, retrying camera creation",
+                );
+            }
         }
         if !physical {
             return;
@@ -391,7 +399,7 @@ pub unsafe extern "C" fn gd_world_tick(h: *const Host, lo: u64, hi: u64) {
                 "model, camera and grip disabled, check model in settings.ini",
             );
         } else {
-            w.tick(unsafe { *h }, [lo, hi]);
+            w.tick(unsafe { *h }, [lo, hi], super::gd_gta_sticks() != 0);
         }
     }));
     if result.is_err() {

@@ -1,10 +1,10 @@
-# Game DeVIce 0.5.1-r11.1 for VODKA and LMB
+# Game DeVIce 0.5.1-r12 for VODKA and LMB
 
-Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. The r11.1 installer keeps the r11 plugin and the same VISE requirements. It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on VODKA and 0.9.9 on LMB.
+Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. The r12 build adds optional [Digamma controls](#digamma-controls) and keeps the same VISE requirements. It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on VODKA and 0.9.9 on LMB.
 
 ## Install and play
 
-Download [Game-DeVIce-0.5.1-r11.1-Setup.exe](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11.1/Game-DeVIce-0.5.1-r11.1-Setup.exe) from the [Windows release](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1). The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
+Run **Game-DeVIce-0.5.1-r12-Setup.exe** from the r12 build. The [previous r11.1 release](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) predates these controller options. The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
 
 1. Close the game and the standalone Digamma player. Run the EXE and select VODKA or LMB. For portable installations, browse to the directory containing the game launcher executable, `vise_core.dll` and `plugins`.
 2. Setup prepares the [full 3D model](#full-3d-model) by default. Choose **Standard display** to skip this step. If detection fails, you can review a standard installation or go back and use **Game folder…** or **Screen file…**.
@@ -15,7 +15,7 @@ Setup checks the embedded plugin digest, backs up replaced files under `mods\Gam
 
 ### Manual ZIP
 
-Close the game. Extract [Game-DeVIce-0.5.1-r11.1-VODKA-LMB.zip](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11.1/Game-DeVIce-0.5.1-r11.1-VODKA-LMB.zip) into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale.
+Close the game. Extract **Game-DeVIce-0.5.1-r12-VODKA-LMB.zip** into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale.
 
 | Launcher | Installation root |
 | --- | --- |
@@ -75,6 +75,19 @@ On a **DualSense or DualShock 4**, use the D-pad or left stick, **Cross** to cho
 
 GBA shoulders use LB and RB or A and S. On SNES, A/B/X/Y/L/R use B/A/Y/X/LB/RB on the controller and X/Z/S/A/D/C on the keyboard. Genesis A/B/C/X/Y/Z use X/A/B/LB/Y/RB or Z/X/C/A/S/D.
 
+## Digamma controls
+
+Both options start **Off**, save immediately for all consoles and work independently. During a cartridge, click **R3** to open the handheld menu, then press **Triangle / Y** or **F2**. From the first Settings row press **Up** once for **L1/L2 as A/B** or twice for **GTA sticks**. Use left or right to switch each option and **Circle / B** to back out. Resume the cartridge to play.
+
+| Setting | While playing |
+| --- | --- |
+| **GTA sticks** | Walk with the left stick and look around with the right. Use the D-pad for the cartridge. The in-hand model keeps its two-handed grip and live buttons while the camera returns to GTA. |
+| **L1/L2 as A/B** | L1 / LB presses cartridge A and L2 / LT presses cartridge B. Face buttons still work. For the original L shoulder or Genesis X, hold L3 first and press L1. An L3 tap cycles zoom on release. |
+
+Opening the handheld menu brings back the close-up. Centre each stick before reusing it to navigate or zoom. The game camera controls the view during free look, so the handheld can move out of frame. The HUD shortcut also supports walking. The pause-menu entry keeps both sticks with the handheld. Close shortcuts take priority over the aliases, including the default **L2 + R2**.
+
+The shared settings in `mods\GameDevice\settings.ini` are named `gta_sticks` and `left_ab`, with `1` for On and `0` for Off. The VISE log shows `GTA sticks: walk and look` when the cartridge gives the sticks to GTA and `GTA sticks: handheld` when you return to the menu.
+
 ## Settings and saves
 
 Use up and down to pick a setting, then left and right to change it. The first row selects **All systems** or a console. An asterisk marks a per-console override.
@@ -103,7 +116,7 @@ To remove this release, close the game and disable `plugins\GameDevice.asi`. Mov
 
 ## Source and verification
 
-The matching [Game-DeVIce-0.5.1-r11.1-VODKA-LMB-source.zip](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11.1/Game-DeVIce-0.5.1-r11.1-VODKA-LMB-source.zip) contains the Rust player, bundled C cores, C++ VISE bridge, installer and tests. The base revision is `9913ac004e10a2c8e9f50b312451e5b009037210`. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti under CC BY 4.0. This port uses the fork's reduced mesh and repainted textures and adds Windows rendering and input support.
+Use the r12 checkout of the [Windows fork](https://github.com/Bentley734/Game-DeVIce) or its `Game-DeVIce-0.5.1-r12-VODKA-LMB-source.zip`. Both include the Rust player, bundled C cores, C++ VISE bridge, installer and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti under CC BY 4.0. This port uses the fork's reduced mesh and repainted textures and adds Windows rendering and input support.
 
 Build on Windows with Visual Studio C++ x64 build tools, Rust 1.98.1 for x86_64-pc-windows-msvc and LLVM-MinGW UCRT. Put Cargo on PATH, set `LLVM_MINGW` to the toolchain root, and fetch the locked dependencies once with `cargo +1.98.1 fetch --locked`. Run `windows\plugin.cmd test` from the source root. The output is `target\GameDevice.asi`. To include the six additional homebrew core checks, set `DG_CORE_TESTS` to the demo ROM directory generated by Digamma-PC's test build. The upstream Linux build instructions remain in README.md.
 

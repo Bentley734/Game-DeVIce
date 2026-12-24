@@ -309,12 +309,51 @@ pub fn press(pad: Pad, keys: u16) {
     PRESSED.fetch_or(keys & !was, Ordering::Relaxed);
 }
 
+fn max_reach(upper: f32, fore: f32) -> f32 {
+    (upper + fore) * 0.995
+}
+
+/// Subtract each wrist's offset on the shell from its shoulder. The resulting
+/// spheres describe which shell centres each arm can reach. A stride can pull
+/// one shoulder back, so fit the same centre to both arms before bending either.
+fn shared_target(want: V, centres: [V; 2], radii: [f32; 2]) -> V {
+    let inside = |p: V, i: usize| {
+        let v = sub(p, centres[i]);
+        dot(v, v) <= radii[i] * radii[i]
+    };
+    if inside(want, 0) && inside(want, 1) {
+        return want;
+    }
+    for i in 0..2 {
+        if !inside(want, i) {
+            let nearest = add(centres[i], times(unit(sub(want, centres[i])), radii[i]));
+            if inside(nearest, 1 - i) {
+                return nearest;
+            }
+        }
+    }
+    // Both limits bind. Pick the nearest point on the circle where the spheres meet.
+    let across = sub(centres[1], centres[0]);
+    let d = dot(across, across).sqrt();
+    let [a, b] = radii;
+    if d > a + b || d <= (a - b).abs().max(1e-6) {
+        // No common grip for this skeleton. Retain the carrying hand's normal fallback.
+        return want;
+    }
+    let axis = times(across, 1.0 / d);
+    let along = (d * d + a * a - b * b) / (2.0 * d);
+    let middle = add(centres[0], times(axis, along));
+    let offset = sub(want, middle);
+    let radial = unit(sub(offset, times(axis, dot(axis, offset))));
+    add(middle, times(radial, (a * a - along * along).max(0.0).sqrt()))
+}
+
 /// The elbow and the turns of both arm bones that bring the hand to `goal`; a right arm.
 fn reach(shoulder: V, goal: V, (upper, fore): (f32, f32), out: f32) -> (M, M) {
     let way = sub(goal, shoulder);
     let far = dot(way, way).sqrt();
     let u = times(way, 1.0 / far.max(1e-6));
-    let d = far.clamp((upper - fore).abs() + 1e-3, (upper + fore) * 0.995);
+    let d = far.clamp((upper - fore).abs() + 1e-3, max_reach(upper, fore));
     let c = ((upper * upper + d * d - fore * fore) / (2.0 * upper * d)).clamp(-1.0, 1.0);
     let pole = [out.sin(), -0.15, -out.cos()];
     let p = unit(sub(pole, times(u, dot(pole, u))));
@@ -349,6 +388,27 @@ struct Reached {
 }
 
 impl Arm {
+    fn solved_holds(left: bool, fingers: &[Bone], thumb: &[Bone; 3], numbers: &[[&[f32]; 2]; HOLD_COUNT]) -> Vec<Hold> {
+        let own = |q: Q| if left { other_bone(q) } else { q };
+        let bend = |a: f32| about([0.0, 0.0, -a]);
+        let finger = |f: usize, a: &[f32]| [fingers[4 * f].turn, own(product(about([0.0, a[0], 0.0]), bend(a[1]))), own(bend(a[2])), own(bend(a[3]))];
+        // The thumb's own turn at rest, as a right hand's.
+        let first = own(thumb[0].turn);
+        let hold = |(hands, right): (&[&[f32]; 2], &'static [u16])| {
+            let n = hands[usize::from(left)];
+            Hold {
+                at: [n[0], n[1], n[2]],
+                turn: [n[3], n[4], n[5], n[6]],
+                elbow: n[7],
+                fingers: (0..4).flat_map(|f| finger(f, &n[8 + 4 * f..])).collect(),
+                press: finger(0, &n[24..]).to_vec(),
+                thumb: n[HAND..].chunks_exact(5).map(|a| [own(product(first, about([a[0], a[1], a[2]]))), own(bend(a[3])), own(bend(a[4]))]).collect(),
+                keys: if left { LEFT_KEYS } else { right },
+            }
+        };
+        numbers.iter().zip(RIGHT_KEYS).map(hold).collect()
+    }
+
     fn shoulder(&self, base: &(M, V)) -> (M, V) {
         let turned = mul(&base.0, &matrix(self.clavicle.turn));
         (turned, add(add(base.1, turn(&base.0, self.clavicle.place)), turn(&turned, self.upper.place)))
@@ -363,7 +423,8 @@ impl Arm {
 
     /// Leads the hand to the Game Boy at `toy` (its turn and the middle of its front).
     fn lead(&self, base: &(M, V), toy: &(M, V), (at, turned, elbow): &Grasp) -> Reached {
-        let (clavicle, mut shoulder) = self.shoulder(base);
+        let (clavicle, start) = self.shoulder(base);
+        let mut shoulder = start;
         let (mut t, mut c) = *toy;
         if self.left {
             shoulder = mirrored(shoulder);
@@ -379,7 +440,6 @@ impl Arm {
                 *m = [mirrored(m[0]), mirrored(m[1]), times(mirrored(m[2]), -1.0)];
             }
         }
-        let start = self.shoulder(base).1;
         let wrist = add(add(start, times(upper[0], lengths.0)), times(fore[0], lengths.1));
         Reached { clavicle, upper, fore, hand, wrist, goal: if self.left { mirrored(goal) } else { goal } }
     }
@@ -476,7 +536,7 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
     let k = 1.0 / rig.size;
     let toy = held_level(ahead, UP.each_ref().map(|x| f32::from_bits(x.load(Ordering::Relaxed))));
     let eyes = add(eye, times([ahead[0] * EYES[0], ahead[1] * EYES[0], EYES[1]], k));
-    let mut at = (toy, add(eyes, times(toy[1], FAR * k)));
+    let at = (toy, add(eyes, times(toy[1], FAR * k)));
 
     // Which keys the fingers show.
     let now = DOWN_NOW.load(Ordering::Relaxed) | PRESSED.swap(0, Ordering::Relaxed);
@@ -485,25 +545,65 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
         *s = if now & (1 << i) != 0 { TAP.max(*s) } else { (*s - seconds).max(0.0) };
         keys |= u16::from(*s > 0.0) << i;
     }
-    let quick = 1.0 - (-seconds / PRESS).exp();
-    // The hand that carries the handheld goes first, the other one to where it really is.
-    let carries = usize::from(LEFT.load(Ordering::Relaxed));
+    let input = GripInput {
+        hold,
+        keys,
+        quick: 1.0 - (-seconds / PRESS).exp(),
+        carries: usize::from(LEFT.load(Ordering::Relaxed)),
+    };
+    pose_arms(rig, live, &bases, shoulders, at, input, |slot, q, place| {
+        // SAFETY: all slots come from this validated rig, on its own pose job.
+        unsafe { pose.put(slot, q, place, part) }
+    });
+    // SAFETY: the title's own routine on its own skeleton, as the job itself calls it.
+    unsafe {
+        let update: extern "win64" fn(usize) = std::mem::transmute(h.title_base() + UPDATE);
+        update(rig.skel);
+    }
+}
+
+struct GripInput {
+    hold: usize,
+    keys: u16,
+    quick: f32,
+    carries: usize,
+}
+
+fn pose_arms(
+    rig: &Rig,
+    live: &mut Live,
+    bases: &[(M, V); 2],
+    shoulders: [V; 2],
+    mut at: (M, V),
+    GripInput { hold, keys, quick, carries }: GripInput,
+    mut put: impl FnMut(usize, Q, Option<V>),
+) {
+    let k = 1.0 / rig.size;
+    let grasps = rig.arms.each_ref().map(|arm| arm.grasp(&live.holds));
+    let centres = std::array::from_fn(|side| {
+        let wrist = grasps[side].0;
+        let offset = if rig.arms[side].left { mirrored(wrist) } else { wrist };
+        sub(shoulders[side], turn(&at.0, offset))
+    });
+    let radii = rig.arms.each_ref().map(|arm| max_reach(arm.fore.place[0], arm.hand.place[0]));
+    at.1 = shared_target(at.1, centres, radii);
+    // Feed any remaining reach error from the carrying hand into the second arm.
     for side in [carries, 1 - carries] {
         let arm = &rig.arms[side];
-        let r = arm.lead(&bases[side], &at, &arm.grasp(&live.holds));
+        let r = arm.lead(&bases[side], &at, &grasps[side]);
         let to = |parent: &M, m: &M| quat(&from(parent, m));
         let wrist = to(&r.fore, &r.hand);
-        unsafe {
-            pose.put(arm.clavicle.slot, arm.clavicle.turn, Some(arm.clavicle.place), part);
-            pose.put(arm.upper.slot, to(&r.clavicle, &r.upper), Some(arm.upper.place), part);
-            pose.put(arm.fore.slot, to(&r.upper, &r.fore), Some(arm.fore.place), part);
-            pose.put(arm.hand.slot, wrist, Some(arm.hand.place), part);
+        {
+            put(arm.clavicle.slot, arm.clavicle.turn, Some(arm.clavicle.place));
+            put(arm.upper.slot, to(&r.clavicle, &r.upper), Some(arm.upper.place));
+            put(arm.fore.slot, to(&r.upper, &r.fore), Some(arm.fore.place));
+            put(arm.hand.slot, wrist, Some(arm.hand.place));
             // The bones that spread the wrist's turn along the forearm.
             let turned = 2.0 * wrist[0].atan2(wrist[3]);
             let turned = if turned > std::f32::consts::PI { turned - std::f32::consts::TAU } else if turned < -std::f32::consts::PI { turned + std::f32::consts::TAU } else { turned };
             for (slot, share) in arm.wrist.iter().zip([0.905, 0.5, 0.27]) {
                 if let Some(slot) = slot {
-                    pose.put(*slot, about([turned * share, 0.0, 0.0]), None, part);
+                    put(*slot, about([turned * share, 0.0, 0.0]), None);
                 }
             }
         }
@@ -515,7 +615,7 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
         for (i, bone) in arm.fingers.iter().enumerate() {
             let own = |h: &Hold| h.press.get(i).map_or(h.fingers[i], |p| mix(h.fingers[i], *p, down));
             let q = blend(arm.holds.iter().zip(live.holds).map(|(h, share)| (own(h), share)));
-            unsafe { pose.put(bone.slot, q, Some(bone.place), part) }
+            put(bone.slot, q, Some(bone.place));
         }
         // The thumb: in each hold a blend of its poses, all of it on whatever is pressed.
         let mut thumb = [[[0.0; 4]; 3]; HOLD_COUNT];
@@ -533,7 +633,7 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
         }
         for (b, bone) in arm.thumb.iter().enumerate() {
             let q = blend(thumb.iter().zip(live.holds).map(|(t, share)| (t[b], share)));
-            unsafe { pose.put(bone.slot, q, Some(bone.place), part) }
+            put(bone.slot, q, Some(bone.place));
         }
         if side == carries {
             // The handheld seen from this hand.
@@ -542,14 +642,9 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
                 let d = sub(add(at.1, turn(&at.0, p)), r.goal);
                 r.hand.map(|axis| dot(axis, d))
             };
-            unsafe { pose.put(rig.held[side].slot, quat(&turned), Some(place(times(ORIGIN, k))), part) }
+            put(rig.held[side].slot, quat(&turned), Some(place(times(ORIGIN, k))));
             at = (at.0, add(at.1, sub(r.wrist, r.goal)));
         }
-    }
-    // SAFETY: the title's own routine on its own skeleton, as the job itself calls it.
-    unsafe {
-        let update: extern "win64" fn(usize) = std::mem::transmute(h.title_base() + UPDATE);
-        update(rig.skel);
     }
 }
 
@@ -692,31 +787,14 @@ impl Rig {
             let part = |what: &str| bone(&format!("skel_{}", name(what)));
             let clavicle = index(&format!("skel_{}", name("clavicle")))?;
             let up = usize::from(u16::from_le_bytes([parents[2 * clavicle], parents[2 * clavicle + 1]]));
-            let own = |q: Q| if left { other_bone(q) } else { q };
-            let bend = |a: f32| about([0.0, 0.0, -a]);
             let mut fingers = Vec::new();
             for f in 1..5 {
                 for joint in 0..4 {
                     fingers.push(part(&format!("finger{f}{joint}"))?);
                 }
             }
-            let finger = |f: usize, a: &[f32]| [fingers[4 * f].turn, own(product(about([0.0, a[0], 0.0]), bend(a[1]))), own(bend(a[2])), own(bend(a[3]))];
             let thumb = [part("finger00")?, part("finger01")?, part("finger02")?];
-            // The thumb's own turn at rest, as a right hand's.
-            let first = own(thumb[0].turn);
-            let hold = |(hands, right): (&[&[f32]; 2], &'static [u16])| {
-                let n = hands[usize::from(left)];
-                Hold {
-                    at: [n[0], n[1], n[2]],
-                    turn: [n[3], n[4], n[5], n[6]],
-                    elbow: n[7],
-                    fingers: (0..4).flat_map(|f| finger(f, &n[8 + 4 * f..])).collect(),
-                    press: finger(0, &n[24..]).to_vec(),
-                    thumb: n[HAND..].chunks_exact(5).map(|a| [own(product(first, about([a[0], a[1], a[2]]))), own(bend(a[3])), own(bend(a[4]))]).collect(),
-                    keys: if left { LEFT_KEYS } else { right },
-                }
-            };
-            let holds = numbers.iter().zip(RIGHT_KEYS).map(hold).collect();
+            let holds = Arm::solved_holds(left, &fingers, &thumb, numbers);
             Some(Arm {
                 left,
                 base: slot(up)?,
@@ -928,6 +1006,115 @@ mod tests {
             let shoulders = if hold == hold_for(Pad::Shoulders) { emu::L2 | emu::R2 } else { 0 };
             let on = RIGHT_KEYS[hold].iter().chain(LEFT_KEYS).fold(shoulders, |all, k| all | k);
             assert_eq!(pad.keys() & !on, 0, "{pad:?}");
+        }
+    }
+
+    #[test]
+    fn shared_grip_moves_only_as_far_as_both_arms_need() {
+        let centres = [[0.3, 0.0, 0.0], [-0.3, 0.0, 0.0]];
+        let project = |want| shared_target(want, centres, [0.5; 2]);
+        assert_eq!(project([0.0, 0.2, 0.0]), [0.0, 0.2, 0.0]);
+        assert!(near(project([0.6, 0.0, 0.0]), [0.2, 0.0, 0.0], 1e-6));
+        assert!(near(project([0.0, 0.65, 0.0]), [0.0, 0.4, 0.0], 1e-6));
+    }
+
+    // Give the synthetic skeleton independent slots. Use the same solved holds and
+    // joint decoder as a live character, without reading game memory.
+    fn walking_rig(profile: usize) -> Rig {
+        let bone = |slot, x| Bone { slot, turn: about([0.0; 3]), place: [x, 0.0, 0.0] };
+        let arms = [false, true].map(|left| {
+            let first = 23 * usize::from(left);
+            let mut a = arm(left);
+            a.clavicle = bone(first, 0.0);
+            a.upper = bone(first + 1, if left { -0.18 } else { 0.18 });
+            a.fore.slot = first + 2;
+            a.hand.slot = first + 3;
+            a.fingers = (0..16).map(|i| bone(first + 4 + i, if i % 4 == 0 { 0.06 } else { 0.02 })).collect();
+            a.thumb = std::array::from_fn(|i| bone(first + 20 + i, 0.028));
+            a.holds = Arm::solved_holds(left, &a.fingers, &a.thumb, &HOLDS[profile].1);
+            a
+        });
+        Rig {
+            skel: 0, count: 48, slots: 48, size: [1.027, 0.942][profile], head: 0,
+            arms, held: [bone(46, 0.0), bone(47, 0.0)],
+        }
+    }
+
+    fn child((parent, pos): (M, V), bone: Bone) -> (M, V) {
+        (mul(&parent, &matrix(bone.turn)), add(pos, turn(&parent, bone.place)))
+    }
+
+    #[test]
+    fn walking_keeps_thumbs_and_index_fingers_on_their_controls() {
+        for profile in 0..HOLDS.len() {
+            let rig = walking_rig(profile);
+            for carries in 0..2 {
+                let mut live = Live::default();
+                // Explicit thumb poses in the solved tables: rest, A/B and all four directions.
+                for (pad, keys, thumbs) in [
+                    (Pad::Plain, emu::A | emu::UP, [1, 1]),
+                    (Pad::Plain, emu::B | emu::DOWN, [2, 2]),
+                    (Pad::Shoulders, emu::A | emu::LEFT | emu::L2, [1, 3]),
+                    (Pad::Four, emu::B | emu::RIGHT | emu::R2, [2, 4]),
+                    (Pad::Shoulders, emu::L2 | emu::R2, [0, 0]),
+                    (Pad::Six, emu::A | emu::UP, [4, 1]),
+                ] {
+                    let hold = hold_for(pad);
+                    live.holds = [0.0; HOLD_COUNT];
+                    live.holds[hold] = 1.0;
+                    let mut corrected = false;
+                    for frame in 0..96 {
+                        let phase = frame as f32 * std::f32::consts::TAU / 48.0;
+                        let (s, c) = phase.sin_cos();
+                        // Shoulder swing, head bob and a delayed, turning aim. Exaggerate the
+                        // long stride so the far wrist would slide if solved independently.
+                        let base = (matrix(about([0.06 * c, 0.08 * s, 0.44 * s])), [0.04 * s, 0.03 * c, 0.02 * s]);
+                        let bases = [base; 2];
+                        let shoulders = rig.arms.each_ref().map(|a| a.shoulder(&base).1);
+                        let yaw = 0.31 * c;
+                        let turn_to = held_level([yaw.sin(), yaw.cos()], unit([0.06 * s, 0.03 * c, 1.0]));
+                        let aim = (turn_to, [0.065 * c, 0.51 + 0.10 * s, 0.03 * c]);
+                        let input = GripInput { hold, keys, quick: 1.0 - (-1.0 / (60.0 * PRESS)).exp(), carries };
+                        let mut bones = [Bone::default(); 48];
+                        pose_arms(&rig, &mut live, &bases, shoulders, aim, input, |slot, turn, place| {
+                            bones[slot] = Bone { slot, turn, place: place.unwrap() };
+                        });
+                        if frame < 24 {
+                            continue; // Let the button press settle.
+                        }
+                        // Forward kinematics from the emitted local joints, including the
+                        // attachment bone. Comparing IK goals alone would hide a short arm.
+                        let hands = rig.arms.each_ref().map(|a| {
+                            [a.clavicle, a.upper, a.fore, a.hand].map(|b| bones[b.slot]).into_iter().fold(base, child)
+                        });
+                        let (shell, origin) = child(hands[carries], bones[rig.held[carries].slot]);
+                        let centre = sub(origin, turn(&shell, times(ORIGIN, 1.0 / rig.size)));
+                        corrected |= !near(centre, aim.1, 0.001);
+                        for side in 0..2 {
+                            let a = &rig.arms[side];
+                            let h = &a.holds[hold];
+                            let mut palm = (matrix(whole(h.turn)), h.at);
+                            if a.left {
+                                palm = ([mirrored(palm.0[0]), mirrored(palm.0[1]), times(mirrored(palm.0[2]), -1.0)], mirrored(h.at));
+                            }
+                            let shoulder = if a.left { emu::L2 } else { emu::R2 };
+                            let index = if pad.shoulders() && keys & shoulder != 0 { &h.press[..] } else { &h.fingers[..4] };
+                            for (finger, expected) in [
+                                (&a.thumb[..], &h.thumb[thumbs[side]][..]),
+                                (&a.fingers[..4], index),
+                            ] {
+                                let (m, pos) = finger.iter().map(|b| bones[b.slot]).fold(hands[side], child);
+                                let tip = add(pos, times(m[0], 0.014));
+                                let local = shell.map(|axis| dot(axis, sub(tip, centre)));
+                                let (m, pos) = finger.iter().zip(expected).map(|(b, q)| Bone { turn: *q, ..*b }).fold(palm, child);
+                                let want = add(pos, times(m[0], 0.014));
+                                assert!(near(local, want, 0.00005), "{pad:?} key {keys} side {side} frame {frame}: {local:?} != {want:?}");
+                            }
+                        }
+                    }
+                    assert!(corrected, "the stride never reached the IK limit");
+                }
+            }
         }
     }
 

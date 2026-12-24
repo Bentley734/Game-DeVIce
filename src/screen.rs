@@ -90,9 +90,10 @@ impl Lcd {
             self.fill(0, 0, DOTS_W, DOTS_H, BACK);
             self.centred(5, &panel.title, HOT);
             self.fill(6, 15, 148, 1, TEXT);
+            // Eleven 7-dot labels fit between the title rule and the footer.
             for (i, row) in panel.lines.iter().enumerate() {
-                let y = 21 + i as i32 * 12;
-                if i == panel.row { self.fill(2, y - 2, 156, 11, [52, 70, 56]); }
+                let y = 20 + i as i32 * 10;
+                if i == panel.row { self.fill(2, y - 1, DOTS_W - 4, 9, [52, 70, 56]); }
                 self.text(5, y, &clip(row, 25), if i == panel.row { HOT } else { TEXT });
             }
             self.centred(132, &clip(&panel.footer, 26), HOT);
@@ -173,6 +174,29 @@ fn clip(s: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn last_controller_row_and_footer_fit_separately() {
+        use super::*;
+        let data = crate::emu::tests::folder("win-settings-lcd");
+        let mut app = App::new(data.clone());
+        let mut prefs = crate::windows::settings::Settings::read(&data);
+        let mut machine = emu::Machine::silent(data.clone());
+        let mut keeper = crate::keeper::Keeper::new(data.clone());
+        prefs.open(&mut app);
+        prefs.turn(&mut app, &mut machine, &mut keeper, emu::UP, false);
+        let mut lcd = Lcd::default();
+        assert!(lcd.compose(&app));
+        let rows = |start: usize, end: usize| {
+            let stride = WIDTH as usize * K as usize * 4;
+            lcd.rgba[start * stride..end * stride].chunks_exact(4)
+        };
+        assert!(rows(119, 128).any(|px| px[..3] == HOT));
+        assert!(rows(128, 132).all(|px| px[..3] == BACK));
+        assert!(rows(132, 139).any(|px| px[..3] == HOT));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
     #[test]
     fn the_cartridges_folder_is_the_one_in_use() {
         let named = |data: &str| super::roms_folder(super::Path::new(data));

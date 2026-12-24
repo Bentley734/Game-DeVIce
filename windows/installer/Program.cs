@@ -12,9 +12,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Game DeVIce for Windows")]
 [assembly: AssemblyDescription("Windows x64 installer for VODKA and LMB")]
 [assembly: AssemblyCompany("Bentley734")]
-[assembly: AssemblyVersion("0.5.1.12")]
-[assembly: AssemblyFileVersion("0.5.1.12")]
-[assembly: AssemblyInformationalVersion("0.5.1-r11.1")]
+[assembly: AssemblyVersion("0.5.1.13")]
+[assembly: AssemblyFileVersion("0.5.1.13")]
+[assembly: AssemblyInformationalVersion("0.5.1-r12")]
 
 namespace GameDeviceSetup
 {
@@ -278,8 +278,8 @@ namespace GameDeviceSetup
             Page("02   /   03      REVIEW",verb + " for " + (vodka ? "VODKA" : "LMB"));
             var path = LabelAt(pane,plan.Root,0,0,376,44,copy,Soft);
             path.AutoEllipsis = true;
-            string summary = (plan.AlreadyInstalled ? "Verify the r11 plugin and repair missing files." :
-                plan.Update ? "Back up the existing plugin and replace it with r11." : "Add GameDevice.asi and six ROM folders.") +
+            string summary = (plan.AlreadyInstalled ? "Verify the r12 plugin and repair missing files." :
+                plan.Update ? "Back up the existing plugin and replace it with r12." : "Add GameDevice.asi and six ROM folders.") +
                 "\r\n\r\n" + plan.MeshInfo +
                 (plan.EnableLoader ? "\r\n\r\nEnable the installed VISE stream loader for Game DeVIce only." : "") +
                 (plan.ParkPlayer ? "\r\n\r\nMove mods\\Digamma to mods\\Digamma-Desktop to avoid two active players." : "") +

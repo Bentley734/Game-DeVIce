@@ -33,6 +33,9 @@ static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static EXTRAS: AtomicBool = AtomicBool::new(false);
 static SONY_SESSION: AtomicU64 = AtomicU64::new(0);
+// A previous worker iteration cannot release input for a reopened handheld.
+static STICKS_SESSION: AtomicU64 = AtomicU64::new(0);
+const PAUSE_HUD: u64 = 4;
 static SHELL_ID: AtomicU32 = AtomicU32::new(0);
 // A new session never receives a stale frame or a late close from a previous one.
 static SESSION: AtomicU64 = AtomicU64::new(0);
@@ -119,7 +122,10 @@ extern "C" fn gd_shutdown() {
 }
 #[unsafe(no_mangle)]
 extern "C" fn gd_open(mode: i32) -> i32 {
-    if !(1..=3).contains(&mode) || !RUNNING.load(Acquire) || (mode == 3 && !EXTRAS.load(Acquire)) {
+    if !(1..=PAUSE_HUD as i32).contains(&mode)
+        || !RUNNING.load(Acquire)
+        || (mode == 3 && !EXTRAS.load(Acquire))
+    {
         return 0;
     }
     let prev = SESSION.load(Acquire);
@@ -143,6 +149,11 @@ extern "C" fn gd_active() -> i32 {
 extern "C" fn gd_sony_active() -> i32 {
     let session = SESSION.load(Acquire);
     i32::from(session & 255 != 0 && SONY_SESSION.load(Acquire) == session)
+}
+#[unsafe(no_mangle)]
+extern "C" fn gd_gta_sticks() -> i32 {
+    let session = SESSION.load(Acquire);
+    i32::from(matches!(session & 255, 1 | 2) && STICKS_SESSION.load(Acquire) == session)
 }
 #[unsafe(no_mangle)]
 extern "C" fn gd_close() {
@@ -202,6 +213,7 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
         let mut device = model::Handheld::default();
         let mut lens = glass::Glass::default();
         app.out = true;
+        app.from_pause = mode == PAUSE_HUD;
         app.settings = None;
         app.notice = None;
         if mode == 3 {
@@ -265,6 +277,8 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                     &mut zoom,
                     dt,
                 );
+                let free = focus && gta_sticks(&app, &prefs);
+                STICKS_SESSION.store(if free { session } else { 0 }, Release);
                 grip::press(pad, keys);
                 world::KEYS.store(keys, Relaxed);
                 world::ZOOM.store(zoom.to_bits(), Relaxed);
@@ -301,7 +315,7 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                         bright,
                         keys,
                         zoom,
-                        mode == 2,
+                        mode == 2 || app.from_pause,
                         &mut out,
                     )
                 };
@@ -328,6 +342,14 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
     }
 }
 
+fn playing(a: &App) -> bool {
+    a.out && a.screen == Screen::Playing && a.settings.is_none()
+}
+
+fn gta_sticks(a: &App, prefs: &settings::Settings) -> bool {
+    prefs.gta_sticks && !a.from_pause && playing(a)
+}
+
 #[derive(Default)]
 struct Controls {
     prev: u16,
@@ -337,8 +359,74 @@ struct Controls {
     close_since: Option<Instant>,
     started: bool,
     hotkey_g: bool,
+    waiting_left: bool,
+    waiting_right: bool,
+    l3_pending: bool,
+    l3_held: bool,
+    original_l: bool,
 }
 impl Controls {
+    // Clear the local sample only. The launcher still sees the full analog range.
+    // Returning from a walk with an axis held must not scroll the menu or zoom.
+    fn route_sticks(&mut self, raw: &keys::Raw, free: bool) -> keys::Raw {
+        let mut p = raw.pad;
+        self.waiting_left = free || (self.waiting_left && p.left_x.abs().max(p.left_y.abs()) > 0.3);
+        self.waiting_right =
+            free || (self.waiting_right && p.right_x.abs().max(p.right_y.abs()) > 0.3);
+        if self.waiting_left {
+            (p.left_x, p.left_y) = (0., 0.);
+        }
+        if self.waiting_right {
+            (p.right_x, p.right_y) = (0., 0.);
+        }
+        keys::Raw {
+            pad: p,
+            mouse: raw.mouse,
+            vk: raw.vk,
+        }
+    }
+
+    // With aliases enabled a tap still zooms, but an L3 + L1 chord never
+    // does, even if the two buttons are released on different frames.
+    fn left_click(&mut self, aliases: bool, l3: bool, lb: bool) -> bool {
+        let was_down = std::mem::replace(&mut self.l3_held, l3);
+        let pressed = l3 && !was_down;
+        self.original_l = aliases && lb && (l3 || self.original_l);
+        let tapped = !l3 && !lb && self.l3_pending;
+        self.l3_pending = aliases && l3 && !lb && (pressed || self.l3_pending);
+        if aliases { tapped } else { pressed }
+    }
+
+    // Apply aliases as core keys, after the console-specific face-button mapping.
+    // The core, model and fingertips all receive the same A/B bits.
+    fn bits(&self, raw: &keys::Raw, a: &App, prefs: &settings::Settings) -> u16 {
+        if !playing(a) {
+            return raw.bits(None);
+        }
+        if !prefs.left_ab {
+            return raw.bits(a.layout());
+        }
+        let mut sample = keys::Raw {
+            pad: raw.pad,
+            mouse: raw.mouse,
+            vk: raw.vk,
+        };
+        let lb = sample.pad.buttons & pad::PAD_LEFT_SHOULDER != 0;
+        if !self.original_l {
+            sample.pad.buttons &= !pad::PAD_LEFT_SHOULDER;
+        }
+        let mut bits = sample.bits(a.layout());
+        if !raw.away(prefs.values.now(AWAY) as u32) {
+            if lb && !self.original_l {
+                bits |= emu::A;
+            }
+            if raw.pad.left_trigger > 0.5 {
+                bits |= emu::B;
+            }
+        }
+        bits
+    }
+
     fn desk(
         &mut self,
         d: &mut extras::Desk,
@@ -387,6 +475,7 @@ impl Controls {
         } else {
             self.close_since = None;
         }
+        let raw = &self.route_sticks(raw, gta_sticks(a, prefs));
         let hot = |vk| focused && !cfg!(test) && input::key(vk);
         let down = |bit| raw.pad.buttons & bit != 0;
         let menu = raw.menu() || hot(b'M') || down(pad::PAD_RIGHT_THUMB);
@@ -395,7 +484,10 @@ impl Controls {
         // Releasing Ctrl/Shift first after the HUD shortcut must not zoom.
         let g = hot(b'G');
         self.hotkey_g = g && (self.hotkey_g || hot(17) || hot(16));
-        let zoom = down(pad::PAD_LEFT_THUMB) || (g && !self.hotkey_g);
+        let l3 = down(pad::PAD_LEFT_THUMB);
+        let lb = down(pad::PAD_LEFT_SHOULDER);
+        let click = self.left_click(prefs.left_ab && playing(a), l3, lb);
+        let zoom = click || (g && !self.hotkey_g);
         let buttons = u16::from(menu)
             | (u16::from(options) << 1)
             | (u16::from(zoom) << 2)
@@ -408,7 +500,7 @@ impl Controls {
                 a.layout()
             }
         };
-        let mut bits = raw.bits(layout(a));
+        let mut bits = self.bits(raw, a, prefs);
         // X aliases B on a Game Boy, but is Reset while editing settings.
         if a.settings.is_some() && down(pad::PAD_X) {
             bits &= !emu::B;
@@ -457,12 +549,12 @@ impl Controls {
             a.press(m, 1 << hits.trailing_zeros());
         }
         if before != (a.screen, a.settings.is_some()) {
-            self.swallow = raw.bits(layout(a));
+            self.swallow = self.bits(raw, a, prefs);
             self.again = keys::Again::default();
             bits = 0;
         }
         self.prev = bits;
-        if a.out && focused && a.screen == Screen::Playing && a.settings.is_none() {
+        if focused && playing(a) {
             emu::set_volume(prefs.values.now(VOLUME) as f32);
             m.run(bits, if raw.fast() { 3 } else { 1 });
         } else {
@@ -476,6 +568,111 @@ impl Controls {
 mod tests {
     use super::*;
     use std::{fs, os::windows::ffi::OsStrExt};
+
+    #[test]
+    fn walking_keeps_the_dpad_and_face_keys_and_does_not_scroll_on_return() {
+        use crate::keys::tests::pad as sample;
+        let data = emu::tests::folder("win-walk");
+        let mut a = App::new(data.clone());
+        a.out = true;
+        a.screen = Screen::Playing;
+        a.system = Some(emu::System::Gb);
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        let mut prefs = settings::Settings::read(&data);
+        let mut controls = Controls::default();
+        let mut z = 0.5;
+        assert!(!gta_sticks(&a, &prefs));
+        prefs.gta_sticks = true;
+        assert!(gta_sticks(&a, &prefs));
+        a.from_pause = true;
+        assert!(!gta_sticks(&a, &prefs));
+        a.from_pause = false;
+        let mut step = |a: &mut App, raw: keys::Raw| {
+            let shown = controls.play(&raw, a, &mut m, &mut prefs, &mut keeper, false, &mut z, 0.1);
+            (shown, z, gta_sticks(a, &prefs))
+        };
+        let walking = |buttons| {
+            let mut raw = sample(0., 0., buttons);
+            raw.pad.left_x = -1.;
+            raw.pad.left_y = -1.;
+            raw.pad.right_x = 0.6;
+            raw.pad.right_y = 1.;
+            raw
+        };
+        step(&mut a, sample(0., 0., 0));
+        assert_eq!(step(&mut a, walking(0)), (0, 0.5, true));
+        assert_eq!(
+            step(&mut a, walking(pad::PAD_A | pad::PAD_DPAD_UP)),
+            (emu::A | emu::UP, 0.5, true)
+        );
+        assert_eq!(step(&mut a, walking(pad::PAD_RIGHT_THUMB)), (0, 0.5, false));
+        assert_eq!(a.screen, Screen::Menu);
+        assert_eq!(step(&mut a, walking(0)), (0, 0.5, false));
+        assert_eq!(a.cursor, 0);
+        step(&mut a, sample(0., 0., 0));
+        let mut scroll = walking(0);
+        scroll.pad.left_x = 0.; // The menu resolves a diagonal to its horizontal key first.
+        assert!(step(&mut a, scroll).1 > 0.5);
+        assert_eq!(a.cursor, 1);
+        assert!(step(&mut a, sample(0., 0., pad::PAD_B)).2);
+        assert_eq!(a.screen, Screen::Playing);
+        assert_eq!(step(&mut a, sample(0., 0., pad::PAD_B)).0, 0);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn shoulder_aliases_press_the_actual_key_on_every_layout() {
+        use crate::keys::tests::pad as sample;
+        use emu::System::*;
+        let data = emu::tests::folder("win-aliases");
+        let mut prefs = settings::Settings::read(&data);
+        let mut a = App::new(data.clone());
+        a.out = true;
+        a.screen = Screen::Playing;
+        let mut c = Controls::default();
+        let lb = sample(0., 0., pad::PAD_LEFT_SHOULDER);
+        let lt = sample(1., 0., 0);
+        for system in [Gb, Gba, Nes, Snes, Genesis] {
+            a.system = Some(system);
+            prefs.left_ab = false;
+            assert_eq!(c.bits(&lb, &a, &prefs), emu::L2);
+            assert_eq!(c.bits(&lt, &a, &prefs), 0);
+            prefs.left_ab = true;
+            for free in [false, true] {
+                prefs.gta_sticks = free;
+                for (raw, want) in [(&lb, emu::A), (&lt, emu::B)] {
+                    let bits = c.bits(raw, &a, &prefs);
+                    assert_eq!(bits, want);
+                    assert_eq!(keys::on_handheld(bits, a.layout()), want);
+                }
+                assert_eq!(c.bits(&sample(0.5, 0., 0), &a, &prefs), 0);
+                assert_eq!(c.bits(&sample(1., 1., 0), &a, &prefs), 0);
+                assert!(!c.left_click(true, true, false));
+                assert!(!c.left_click(true, true, true));
+                assert_eq!(c.bits(&lb, &a, &prefs), emu::L2);
+                assert!(!c.left_click(true, false, true));
+                assert_eq!(c.bits(&lb, &a, &prefs), emu::L2);
+                assert!(!c.left_click(true, false, false));
+                assert!(!c.left_click(true, true, true));
+                assert!(!c.left_click(true, true, false));
+                assert!(!c.left_click(true, false, false));
+                assert!(!c.left_click(true, true, false));
+                assert!(c.left_click(true, false, false));
+            }
+        }
+        // Bluetooth DualSense: both sticks deflected, D-pad right, L1 and L2 held.
+        let report = [0x31, 0, 0, 0, 255, 255, 220, 0, 0, 2, 1, 0];
+        let mut raw = sample(0., 0., 0);
+        raw.pad = sony::decode(true, true, &report).unwrap();
+        let raw = c.route_sticks(&raw, gta_sticks(&a, &prefs));
+        assert_eq!(c.bits(&raw, &a, &prefs), emu::RIGHT | emu::A | emu::B);
+        prefs.open(&mut a);
+        assert!(!gta_sticks(&a, &prefs));
+        assert_eq!(c.bits(&lt, &a, &prefs), 0);
+        assert_eq!(c.bits(&lb, &a, &prefs) & (emu::A | emu::B), 0);
+        fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn dualsense_bluetooth_library_to_game_and_back() {
@@ -692,8 +889,9 @@ mod tests {
         assert_eq!(unsafe { gd_init(wide.as_ptr()) }, 2);
         let mut pixels = vec![0u8; BYTES];
         let mut last = 0;
-        for mode in [2, 1, 3, 2] {
+        for mode in [2, 1, 3, 4, 2] {
             assert_eq!(gd_open(mode), 1);
+            assert_eq!(gd_gta_sticks(), 0);
             assert_eq!(gd_open(1), 0);
             assert_eq!(gd_active(), 1);
             let start = Instant::now();
@@ -703,7 +901,7 @@ mod tests {
                 if seq != 0 {
                     assert!(seq > last);
                     assert!(pixels.iter().any(|v| *v > 0));
-                    if mode == 2 {
+                    if mode == 2 || mode == 4 {
                         assert_eq!(pixels[3], 0);
                     }
                     if mode == 1 {
@@ -715,7 +913,9 @@ mod tests {
                 assert!(start.elapsed().as_secs() < 10, "no frame for mode {mode}");
                 std::thread::sleep(Duration::from_millis(10));
             }
+            STICKS_SESSION.store(SESSION.load(Acquire), Release);
             gd_close();
+            assert_eq!(gd_gta_sticks(), 0);
             assert_eq!(gd_active(), 0);
             assert_eq!(unsafe { gd_frame(pixels.as_mut_ptr(), BYTES, 0) }, 0);
         }

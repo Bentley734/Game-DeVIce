@@ -20,6 +20,8 @@ bool dead, prop = true, home = true, pause_active, load_fails, no_picture_slots;
 bool defer_bind, reject_target, fail_sprite, silent_bind;
 uint64_t frame_number = 1;
 std::set<std::string> keys;
+bool gameplay_sticks;
+std::set<std::pair<uint64_t,uint64_t>> blocked;
 
 void step(uint64_t ms = 16) {
     if (pending_bind) { display = pending_bind; pending_bind = 0; }
@@ -74,6 +76,7 @@ vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
         ++native_draws; break;
     case 0xF863094301664992ULL:
         assert(c->arg_count == 3 && c->args[2] == 1);
+        blocked.emplace(c->args[0], c->args[1]);
         if (c->args[1] == 0xD82E0BD2 || c->args[1] == 0x4A903C11) ++pause_blocked;
         break;
     default: assert(false);
@@ -185,6 +188,7 @@ extern "C" int gd_open(int mode) {
 extern "C" void gd_close() { running = 0; ++closed; }
 extern "C" int gd_active() { return running != 0; }
 extern "C" int gd_sony_active() { return running == 1; }
+extern "C" int gd_gta_sticks() { return gameplay_sticks; }
 extern "C" uint64_t gd_frame(unsigned char* rgba, size_t n, uint64_t last) {
     assert(n == 512 * 1024 * 4);
     if (last == frame_number) return 0;
@@ -228,17 +232,34 @@ int main() {
     load_fails = false; selected = 100; step(); step(); step();
     assert(running == 1 && overlay == 100 && display == 44 && world_ticks == 3);
     assert(uploads == 1 && native_draws == 3 && pause_blocked == 12);
-    for (int i = 0; i < 11; ++i) { ++frame_number; step(); }
+    const auto normal = blocked;
+    auto walking = normal;
+    for (uint32_t action : {0x4D8FB4C1u,0xFDA83190u,0xA987235Fu,0xD2047988u})
+        assert(walking.erase({0,action}) == 1);
+    for (int i = 0; i < 11; ++i) {
+        ++frame_number;
+        blocked.clear();
+        gameplay_sticks = i < 10;
+        step();
+        assert(blocked == (gameplay_sticks ? walking : normal));
+        assert(world_ticks == 4 + i && overlay == 100 && display == 44);
+    }
     assert(keys.size() == 4 && uploads == 12);
     test_shortcut = true; step();
     assert(!running && !overlay && display == 42 && !deallocated);
     step(); assert(!running); // Held key does not relaunch.
     test_shortcut = false; step(501); assert(deallocated == 1 && released == 4);
     const auto previous = world_ticks;
+    gameplay_sticks = true;
+    blocked.clear();
     selected = 101; step(); step(); step();
+    assert(blocked == normal);
     assert(running == 3 && overlay == 101 && display == 44 && world_ticks == previous);
     home = false; step(); assert(!running && display == 42);
+    blocked.clear();
     test_shortcut = true; step(); render(nullptr, &d); render(nullptr, &d);
+    assert(blocked == walking);
+    gameplay_sticks = false;
     assert(running == 2 && !overlay && canvas_draws == 2 && canvas_updates == 1);
     test_shortcut = false; focused = false; step(); render(nullptr, &d);
     assert(!running && canvas_draws == 2);
@@ -247,7 +268,7 @@ int main() {
     assert(canvas_draws == 2 && !hud_sprites && running == 1);
     dead = true; step(); assert(!running && !overlay);
     assert(pause_row.on_select(nullptr, pause_id)); step();
-    assert(pause_active && running == 2 && pause_row.on_command(nullptr, pause_id, nullptr));
+    assert(pause_active && running == pause_hud && pause_row.on_command(nullptr, pause_id, nullptr));
     render(nullptr, &d); assert(canvas_draws == 3);
     running = 0; step(); assert(!pause_active && back_returns == 1);
     const auto before_wait = world_ticks;

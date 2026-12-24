@@ -9,6 +9,13 @@ use crate::{
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
+// Profile selector, per-console settings, then the shared actions and options.
+const RTC_ROW: usize = COUNT + 1;
+const EXTRAS_ROW: usize = RTC_ROW + 1;
+const GTA_STICKS_ROW: usize = EXTRAS_ROW + 1;
+const LEFT_AB_ROW: usize = GTA_STICKS_ROW + 1;
+const PANEL_ROWS: usize = LEFT_AB_ROW + 1;
+
 pub struct Panel {
     pub title: String,
     pub row: usize,
@@ -20,6 +27,8 @@ pub struct Settings {
     pub values: Values,
     pub extras: bool,
     pub world: bool,
+    pub gta_sticks: bool,
+    pub left_ab: bool,
     file: PathBuf,
     scope: usize,
     row: usize,
@@ -33,12 +42,16 @@ impl Settings {
         let mut values = Values::read(data.join("consoles"));
         let mut extras = false;
         let mut world = true;
+        let mut gta_sticks = false;
+        let mut left_ab = false;
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             let (k, v) = (k.trim(), v.trim());
             match k {
                 "extras" => extras = v == "1",
                 "model" => world = v != "0",
+                "gta_sticks" => gta_sticks = v == "1",
+                "left_ab" => left_ab = v == "1",
                 _ => {
                     if let Some(i) = SETTINGS.iter().position(|s| s.key == k)
                         && let Some(n) = SETTINGS[i].parse(v)
@@ -52,6 +65,8 @@ impl Settings {
             values,
             extras,
             world,
+            gta_sticks,
+            left_ab,
             file,
             scope: 0,
             row: 0,
@@ -66,9 +81,11 @@ impl Settings {
     fn keep(&mut self) -> bool {
         let profiles_saved = self.values.keep();
         let mut text = format!(
-            "model={}\nextras={}\n",
+            "model={}\nextras={}\ngta_sticks={}\nleft_ab={}\n",
             u8::from(self.world),
-            u8::from(self.extras)
+            u8::from(self.extras),
+            u8::from(self.gta_sticks),
+            u8::from(self.left_ab)
         );
         for (i, s) in SETTINGS.iter().enumerate() {
             let _ = writeln!(text, "{}={}", s.key, s.text(self.values.main(i)));
@@ -121,11 +138,21 @@ impl Settings {
         } else {
             "Set RTC".into()
         });
-        lines.push(format!(
-            "Pokemon extras  {}",
-            if self.extras { "On" } else { "Off" }
-        ));
-        let footer = if self.row != SHELL + 1 || footer == "CANNOT SAVE SETTINGS" {
+        for (label, enabled) in [
+            ("Pokemon extras", self.extras),
+            ("GTA sticks", self.gta_sticks),
+            ("L1/L2 as A/B", self.left_ab),
+        ] {
+            lines.push(format!("{label}  {}", if enabled { "On" } else { "Off" }));
+        }
+        debug_assert_eq!(lines.len(), PANEL_ROWS);
+        let footer = if footer == "CANNOT SAVE SETTINGS" {
+            footer
+        } else if self.row == GTA_STICKS_ROW {
+            "STICKS GTA / D-PAD GAME"
+        } else if self.row == LEFT_AB_ROW {
+            "L3 + L1 FOR ORIGINAL L"
+        } else if self.row != SHELL + 1 {
             footer
         } else if system.is_none() && self.shell_override(app).is_some() {
             "PREVIEW  GAME HAS OVERRIDE"
@@ -168,13 +195,14 @@ impl Settings {
         let mut footer = "LEFT/RIGHT    F/X RESET".to_owned();
         let system = self.system();
         if keys & (UP | DOWN) != 0 {
-            self.row = (self.row + if keys & UP != 0 { 8 } else { 1 }) % 9;
+            let step = if keys & UP != 0 { PANEL_ROWS - 1 } else { 1 };
+            self.row = (self.row + step) % PANEL_ROWS;
             self.confirm = false;
         } else if keys & (LEFT | RIGHT | A | START) != 0 || reset {
             let delta = if keys & LEFT != 0 { -1 } else { 1 };
             match self.row {
                 0 => self.scope = (self.scope as i32 + delta).rem_euclid(7) as usize,
-                7 => {
+                RTC_ROW => {
                     if keys & (A | START) == 0 {
                         return;
                     }
@@ -195,10 +223,12 @@ impl Settings {
                         self.confirm = false;
                     }
                 }
-                8 => {
+                EXTRAS_ROW => {
                     self.extras = !reset && !self.extras;
                     footer = "RESTART FOR PHONE TILE".into();
                 }
+                GTA_STICKS_ROW => self.gta_sticks = !reset && !self.gta_sticks,
+                LEFT_AB_ROW => self.left_ab = !reset && !self.left_ab,
                 row => {
                     let i = row - 1;
                     let s = &SETTINGS[i];
@@ -232,6 +262,71 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_options_are_global_independent_and_resettable() {
+        let data = crate::emu::tests::folder("win-controller-options");
+        std::fs::write(data.join("settings.ini"), "model=0\nextras=1\n").unwrap();
+        let mut app = App::new(data.clone());
+        let mut prefs = Settings::read(&data);
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        assert!(!prefs.gta_sticks && !prefs.left_ab);
+        prefs.open(&mut app);
+
+        // Change profile first. These options apply to every console.
+        for key in [RIGHT, UP, A] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+        }
+        assert_eq!(prefs.system(), Some(Console::Gb));
+        let panel = app.settings.as_ref().unwrap();
+        assert_eq!(panel.lines.len(), 11);
+        assert_eq!(panel.row, 10);
+        assert_eq!(panel.lines[8], "Pokemon extras  On");
+        assert_eq!(panel.lines[9], "GTA sticks  Off");
+        assert_eq!(panel.lines[10], "L1/L2 as A/B  On");
+        assert!(panel.footer.contains("L3 + L1"));
+        let saved = Settings::read(&data);
+        assert!(saved.left_ab && !saved.gta_sticks);
+
+        for key in [UP, LEFT] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+        }
+        let saved = Settings::read(&data);
+        assert!(saved.gta_sticks && saved.left_ab);
+        assert!(saved.extras && !saved.world);
+        assert_eq!(app.settings.as_ref().unwrap().lines[9], "GTA sticks  On");
+
+        prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
+        assert!(!prefs.gta_sticks && prefs.left_ab);
+        prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
+        prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
+        prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
+        assert_eq!(app.settings.as_ref().unwrap().row, 0);
+        let saved = Settings::read(&data);
+        assert!(!saved.gta_sticks && !saved.left_ab);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn controller_hint_does_not_hide_save_errors() {
+        let data = crate::emu::tests::folder("win-controller-save");
+        let mut app = App::new(data.clone());
+        let mut prefs = Settings::read(&data);
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        prefs.open(&mut app);
+        std::fs::create_dir(data.join("settings.ini.tmp")).unwrap();
+        for _ in 0..2 {
+            prefs.turn(&mut app, &mut m, &mut keeper, UP, false);
+            prefs.turn(&mut app, &mut m, &mut keeper, RIGHT, false);
+            assert_eq!(
+                app.settings.as_ref().unwrap().footer,
+                "CANNOT SAVE SETTINGS"
+            );
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn library_and_inactive_profiles_preview_the_visible_shell() {

@@ -2,7 +2,7 @@
 
 Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
 
-**[Download the Windows installer](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11.1/Game-DeVIce-0.5.1-r11.1-Setup.exe)** · [Manual ZIP, source and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) · [Windows guide](WINDOWS.md)
+**[Download the r11.1 Windows installer](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11.1/Game-DeVIce-0.5.1-r11.1-Setup.exe)** · [Manual ZIP, source and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) · [Windows guide](WINDOWS.md)
 
 ![Game DeVIce installer with VODKA and LMB launcher selection](docs/windows-setup.png)
 
@@ -10,7 +10,9 @@ Play your own cartridges on a handheld inside the game. This Windows port of [St
 2. Review the changes and install. If setup cannot find the game, use **Game folder…** or **Screen file…**, or continue with **Standard display**. You can add the full model later.
 3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** on the phone. Press **Ctrl+Shift+G** for the HUD.
 
-The r11.1 update changes setup only. The r11 plugin still provides raised controls, a working LCD and 21 finishes on the full model. Open Settings with **Triangle**, **Y** or **F2** in the library. Use left and right on **Shell** to change colours live.
+**New in the r12 source build** — Enable [GTA sticks](WINDOWS.md#digamma-controls) to walk and look around while playing with the D-pad. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons. Both options are off by default. The r11.1 download above predates these changes.
+
+The full model has raised controls, a working LCD and 21 finishes. Open Settings with **Triangle**, **Y** or **F2** in the library. Use left and right on **Shell** to change colours live.
 
 ![All 21 shell finishes rendered offline, from Atomic Purple to Black](docs/windows-shells.png)
 

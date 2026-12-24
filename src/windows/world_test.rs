@@ -193,17 +193,24 @@ fn camera_and_grip_tick_while_model_streams_and_retries_back_off() {
     };
     let mut world = World::default();
     for _ in 0..301 {
-        world.tick(h, HELD);
+        world.tick(h, HELD, false);
     }
     assert!(world.camera.is_on());
     assert!(!world.swap.active());
+    for _ in 0..12 {
+        world.tick(h, HELD, true);
+        assert!(!world.camera.is_on());
+        assert_eq!(world.phone, HELD);
+    }
+    world.tick(h, HELD, false);
+    assert!(world.camera.is_on());
     world.reset();
     assert!(!world.camera.is_on());
     CALLS.with_borrow(|c| {
         assert_eq!(c.model, 32, "retry at 1, 9, ..., 233, 241, 301");
-        assert_eq!(c.grip_offsets, 4 * 301);
-        assert_eq!(c.camera_attaches, 301);
-        assert_eq!(c.camera_destroys, 1);
+        assert_eq!(c.grip_offsets, 4 * 314);
+        assert_eq!(c.camera_attaches, 302);
+        assert_eq!(c.camera_destroys, 2);
         assert!(c.logs.iter().all(|s| s.starts_with("[GameDevice] ")));
         for stage in [
             "verified handset",

@@ -21,6 +21,7 @@ int gd_open(int mode);
 void gd_close();
 int gd_active();
 int gd_sony_active();
+int gd_gta_sticks();
 uint64_t gd_frame(unsigned char* rgba, size_t capacity, uint64_t last);
 int gd_icon(unsigned char* rgba, size_t capacity);
 int gd_pc_icon(unsigned char* rgba, size_t capacity);
@@ -30,7 +31,7 @@ extern IMAGE_DOS_HEADER __ImageBase;
 
 namespace {
 constexpr uint32_t width = 512, height = 1024;
-constexpr int phone_mode = 1, hud_mode = 2, pc_mode = 3;
+constexpr int phone_mode = 1, hud_mode = 2, pc_mode = 3, pause_hud = 4;
 const vise_host_api_v1* api;
 vise_gameui_api_v1 ui{};
 vise_handle_t tick_id{}, hud_id{}, pause_id{};
@@ -39,7 +40,7 @@ bool from_pause;
 int active_mode, tile_count;
 uint64_t next_registration, started, generation, release_controls;
 uint64_t last_phone_frame;
-bool reported_phone, reported_sony;
+bool reported_phone, reported_sony, sticks_free;
 bool shortcut_was_down;
 // -1 selects Ctrl+Shift+G, 0 disables keyboard launch. Both launchers can
 // have existing bindings for the original mod's F6 shortcut.
@@ -222,13 +223,14 @@ void capture(bool exiting) {
         0x4CF871D0,0xD2EE3B1E,0x82196002,0x3ABBE990,0xD25EFDCD,0xD2C28BB4,
         0xBE354011,0xCB4E1798,0x47CD0F3B,0xCEFD9220,0xFEFAB9B4
     };
+    // INPUT_MOVE_LR, MOVE_UD, LOOK_LR, LOOK_UD. No vehicle or button actions.
+    constexpr uint32_t sticks[] = {0x4D8FB4C1,0xFDA83190,0xA987235F,0xD2047988};
     constexpr uint32_t gameplay[] = {
         0xD9D0E1C0,0x8FFC75D6,0xDB096B85,0x06052D11,0x07CE1E61,0xF84FA74F,
         0xE30CD707,0xB2F377E8,0x215BD5F2,0x72C288E6,0x9469BE68,0xAC4BD4F1,
         0xB73BCA77,0xF19BE385,0xF6BB7378,0x424BD2D2,0x0F39B3D4,0x972F8D1E,
         0x580C4473,0xCEE12B50,0x63A0D258,0x65D24C98,0xF4330038,0xD7CAFCEF,
-        0x4D8FB4C1,0xFDA83190,0xA987235F,0xD2047988,0x5B9FD4E2,0x6E1F639B,
-        0xF1E2852C,0x8A81C00C
+        0x5B9FD4E2,0x6E1F639B,0xF1E2852C,0x8A81C00C
     };
     auto block = [](uint32_t group, const auto& actions) {
         for (auto action : actions) call(0xF863094301664992ULL, {group, action, 1});
@@ -240,6 +242,7 @@ void capture(bool exiting) {
     block(2, pause);
     block(0, phone);
     block(0, gameplay);
+    if (!sticks_free) block(0, sticks);
 }
 
 // At full zoom the LCD spans the texture width, with transparent bands
@@ -486,7 +489,7 @@ bool start(Tile* tile, uint64_t now) {
     if (active_mode || occupied()) return false;
     if (tile && ui.phone_overlay_set(ui.ctx, tile->id, 1, tile->label) != VISE_OK) return false;
     const int mode = tile ? tile->mode : hud_mode;
-    if (!gd_open(mode)) {
+    if (!gd_open(from_pause && !tile ? pause_hud : mode)) {
         log("player failed to open", mode);
         return false;
     }
@@ -497,6 +500,7 @@ bool start(Tile* tile, uint64_t now) {
     last_phone_frame = now;
     reported_phone = false;
     reported_sony = false;
+    sticks_free = false;
     hud.hide();
     log("opened", mode);
     return true;
@@ -540,6 +544,11 @@ void VISE_CALL tick(void*, double) {
         if (!ped || value(0x18AFB44582A4E077ULL, {ped.lo, ped.hi, 0, 0})) {
             finish(now);
             return;
+        }
+        const bool allow = active_mode != pc_mode && gd_gta_sticks();
+        if (allow != sticks_free) {
+            sticks_free = allow;
+            log(allow ? "GTA sticks: walk and look" : "GTA sticks: handheld", active_mode);
         }
         capture(false);
     }
@@ -590,7 +599,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!vise_host_compatible(host) || !info || !host->register_tick ||
         !host->unregister_tick || !host->invoke_native) return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, VIEW("Game DeVIce"),
-             VIEW("0.5.1-r11"), VIEW("StrawberryEggRoll / Bentley734")};
+             VIEW("0.5.1-r12"), VIEW("StrawberryEggRoll / Bentley734")};
     static wchar_t path[32768];
     if (!data_path(path)) return VISE_ERR_INTERNAL;
     api = host;
@@ -616,7 +625,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         log("VISE overlay unavailable, using native HUD");
     }
     shortcut_was_down = shortcut_down();
-    log("initialized 0.5.1-r11", tile_count);
+    log("initialized 0.5.1-r12", tile_count);
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {

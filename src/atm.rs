@@ -132,25 +132,10 @@ pub struct Counter {
 impl Counter {
     pub fn new(host: Host, data: PathBuf) -> Self {
         LazyLock::force(&START);
-        let watcher = ScreenWatcher {
-            size: size_of::<ScreenWatcher>() as u32,
-            width: SIDE,
-            height: SIDE,
-            read_x: COLUMN,
-            read_y: 0,
-            read_width: 1,
-            read_height: SIDE,
-            read_every_ms: 100,
-            on_read: Some(on_read),
-        };
-        let watch = host.screens().watch(&watcher, 0);
-        if watch.is_none() {
-            host.log(LogLevel::Warn, "the cash machines' screens can't be watched, so there is no Pokémon Center in them");
-        }
         let now = Instant::now();
         Self {
             host,
-            watch,
+            watch: None,
             file: data.join("center"),
             open: None,
             button: None,
@@ -164,6 +149,35 @@ impl Counter {
             canvas: Canvas::new(center::WIDTH, center::HEIGHT),
             pixels: Vec::new(),
         }
+    }
+
+    /// Opens the Pokémon Centers in the cash machines, or closes them all.
+    pub fn show(&mut self, on: bool) {
+        if on == self.watch.is_some() {
+            return;
+        }
+        self.close();
+        // Its button goes with the watcher.
+        if let Some(watch) = self.watch.take() {
+            self.host.screens().unwatch(watch);
+            return;
+        }
+        let watcher = ScreenWatcher {
+            size: size_of::<ScreenWatcher>() as u32,
+            width: SIDE,
+            height: SIDE,
+            read_x: COLUMN,
+            read_y: 0,
+            read_width: 1,
+            read_height: SIDE,
+            read_every_ms: 100,
+            on_read: Some(on_read),
+        };
+        self.watch = self.host.screens().watch(&watcher, 0);
+        if self.watch.is_none() {
+            self.host.log(LogLevel::Warn, "the cash machines' screens can't be watched, so there is no Pokémon Center in them");
+        }
+        (self.button, self.met, self.beat.1) = (None, false, 0);
     }
 
     pub fn is_open(&self) -> bool {

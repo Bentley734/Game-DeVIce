@@ -235,7 +235,7 @@ pub mod tests {
 
     #[test]
     fn the_handhelds_own_menu_has_the_same_buttons_with_every_game() {
-        let data = std::env::temp_dir().join(format!("digamma-layout-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("game-device-layout-{}", std::process::id()));
         let mut app = App::new(data.clone());
         for system in [None, Some(System::Gb), Some(System::Gba), Some(System::Nes), Some(System::Snes), Some(System::Genesis)] {
             app.system = system;

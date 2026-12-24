@@ -570,7 +570,7 @@ mod tests {
         fn open(console: Console) -> Self {
             let mut page = Page::default();
             page.open(console, true);
-            Self { page, values: Values::read(std::env::temp_dir().join("digamma-no-such-file")), at: None }
+            Self { page, values: Values::read(std::env::temp_dir().join("game-device-no-such-file")), at: None }
         }
 
         fn turn(&mut self, raw: &Raw) -> Option<Ask> {
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn its_hints_name_the_buttons_that_the_player_uses() {
         let mut page = Page::default();
-        let mut values = Values::read(std::env::temp_dir().join("digamma-no-such-file"));
+        let mut values = Values::read(std::env::temp_dir().join("game-device-no-such-file"));
         let hints = |page: &Page, values: &Values| page.hints(Console::Gb, values);
         // Opened with a key.
         page.used(&key(ESC));

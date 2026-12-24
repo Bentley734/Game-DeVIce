@@ -1,6 +1,8 @@
 //! What the handheld's LCD shows, painted into one RGBA picture that is wrapped onto the model:
 //! the cartridge list, the running game, the handheld's menu and its notices.
 
+use std::path::Path;
+
 use crate::app::{App, MENU, Screen, pretty};
 use crate::{emu, font};
 
@@ -47,7 +49,8 @@ impl Lcd {
                 self.centred(6, "CARTRIDGES", HOT);
                 self.fill(20, 16, 120, 1, TEXT);
                 if app.roms.is_empty() {
-                    for (i, t) in ["NO GAMES YET.", "PUT YOUR OWN ROMS IN", "MODS/.PENGVIN/DATA/", "DIGAMMA-GBC/ROMS", "THEN PRESS A."].iter().enumerate() {
+                    let roms = clip(&roms_folder(&app.data), 26);
+                    for (i, t) in ["NO GAMES YET.", "PUT YOUR OWN ROMS IN", "MODS/.PENGVIN/DATA/", &roms, "THEN PRESS A."].iter().enumerate() {
                         self.centred(40 + i as i32 * 14, t, TEXT);
                     }
                 }
@@ -133,12 +136,24 @@ impl Lcd {
     }
 }
 
+/// The end of the path to the cartridges. PengVIn names a mod's data folder after the mod's own folder.
+fn roms_folder(data: &Path) -> String {
+    format!("{}/roms", data.file_name().unwrap_or_default().to_string_lossy())
+}
+
 fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_owned() } else { format!("{}..", s.chars().take(n - 2).collect::<String>()) }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_cartridges_folder_is_the_one_in_use() {
+        let named = |data: &str| super::roms_folder(super::Path::new(data));
+        assert_eq!(named("/mods/.pengvin/data/game-device"), "game-device/roms");
+        assert_eq!(named("/mods/.pengvin/data/another-name/"), "another-name/roms");
+    }
+
     #[test]
     fn long_names_are_shortened_to_fit() {
         assert_eq!(super::clip("Flying Arrows", 25), "Flying Arrows");

@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn a_consoles_own_values_stay_and_count_only_for_it() {
-        let file = std::env::temp_dir().join(format!("digamma-values-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("game-device-values-{}", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let mut v = Values::read(file.clone());
         v.set_main(VOLUME, 0.5);

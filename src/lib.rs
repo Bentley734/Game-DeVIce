@@ -1,4 +1,4 @@
-//! Digamma GBC for PengVIn: the character takes out a Game Boy Color and you play your own cartridges on it.
+//! Game DeVIce for PengVIn: the character takes out a Game Boy Color and you play your own cartridges on it.
 //!
 //! Port of Bentley734/Digamma-PC (GPL-3.0-or-later): its emulator cores are compiled as they are; the
 //! Windows/VODKA phone front end is replaced by this native PengVIn mod.
@@ -14,8 +14,9 @@
 //! The settings are in PengVIn's list of mods. Each console has a page of its own there (`page`), whose settings count only for
 //! its cartridges (`consoles`). The clocks in cartridges go on in real time, and "Set RTC" sets them (`clock`).
 //!
-//! For Pokémon Polished Crystal (`pk`) there are two more: Bill's PC, a save editor on the phone (`bill`,
-//! `pc`), and the Pokémon Center at every ATM (`atm`, `atms`, `center`). Both change the game through `keeper`.
+//! For Pokémon Polished Crystal (`pk`) there are two extras: Bill's PC, a save editor on the phone (`bill`,
+//! `pc`), and the Pokémon Center at every ATM (`atm`, `atms`, `center`). Both change the game through `keeper`,
+//! and neither is there until "Pokemon extras" is switched on in the settings.
 //!
 //! Open: F6 or the phone's "Game Boy Color" tile. Put away: F6 or both triggers. In the game: right stick
 //! click, M or Esc = handheld menu, left stick click or G = next zoom step, right stick up / down or Page Up /
@@ -44,6 +45,7 @@ mod icon;
 mod keeper;
 mod keys;
 mod model;
+mod moved;
 mod page;
 mod pc;
 mod phoneswap;
@@ -125,8 +127,9 @@ struct Shared {
     lit: AtomicBool,
     /// Hides the phone turning into the Game Boy and back.
     cover: cover::Cover,
-    /// The save editor's app, and the way to the Pokémon Centers.
-    bill: OnceLock<Arc<bill::Bill>>,
+    /// "Pokemon extras" in the settings: the save editor's app and the Pokémon Centers, with the way there.
+    extras: AtomicBool,
+    bill: Arc<bill::Bill>,
     map: atms::Map,
     /// Which of the game's controls are blocked (`inp::BLOCK_…`): while the handheld is out or the Pokémon
     /// Center open, and after that until all buttons are let go.
@@ -141,6 +144,9 @@ const ZOOM_FILE: &str = "zoom";
 const CONSOLES_FILE: &str = "consoles";
 /// "Set RTC" in the main settings.
 const SET_RTC_ABOUT: &str = "Sets the clocks in all your cartridges to the real weekday and time, for games like Pokemon Crystal that have day and night. They keep running, also while the game is off.";
+/// The switch for what only one cartridge has.
+const EXTRAS: &str = "Pokemon extras";
+const EXTRAS_ABOUT: &str = "On:\n\u{b7} Bill's PC on the phone: edit your saved game\n\u{b7} A Pokemon Center at every ATM: heal and trade\n\nOff:\n\u{b7} Just the Game Boy\n\nOnly works with Pokemon Polished Crystal 3.2.3.";
 /// Everything of the game's controls.
 const ALL: u32 = inp::BLOCK_KEYBOARD | inp::BLOCK_ALL_PAD | inp::BLOCK_MOUSE;
 
@@ -281,8 +287,10 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
     let mut alone = false;
     let mut leaving: Option<Instant> = None;
     let mut keeper = keeper::Keeper::new(shared.app().data.clone());
-    let mut desk = shared.bill.get().cloned().map(bill::Desk::new);
+    let mut desk = bill::Desk::new(shared.bill.clone());
     let mut counter = atm::Counter::new(shared.host, shared.app().data.clone());
+    let mut extras = shared.extras.load(Ordering::Relaxed);
+    counter.show(extras);
     while !shared.quit.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(4));
         let input = shared.host.input();
@@ -290,11 +298,15 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
         let focused = input.window_focused();
         // Before the handheld comes out: what was changed on the phone is stored first.
         if !was_out {
-            if let Some(desk) = &mut desk {
-                desk.tick(&mut keeper, &mut machine, &shared.map);
+            desk.tick(&mut keeper, &mut machine, &shared.map);
+            let wanted = shared.extras.load(Ordering::Relaxed);
+            if wanted != std::mem::replace(&mut extras, wanted) {
+                desk.leave(&mut keeper, &mut machine);
+                shared.bill.show(extras);
+                counter.show(extras);
             }
             counter.tick(&mut keeper, &mut machine, &raw, focused, f32::from_bits(shared.volume.load(Ordering::Relaxed)));
-            shared.settings(&mut keeper, &mut machine, Some(&raw).filter(|_| focused));
+            shared.settings(&mut keeper, &mut machine, focused.then_some(&raw));
         }
         let paged = shared.page().is_open();
         let mut app = shared.app();
@@ -415,7 +427,7 @@ struct Closer {
     step: bool,
 }
 
-struct Digamma {
+struct GameDevice {
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
     handheld: Mutex<model::Handheld>,
@@ -431,7 +443,7 @@ struct Digamma {
     dressed: Mutex<Option<u32>>,
 }
 
-impl Digamma {
+impl GameDevice {
     fn call<const N: usize>(&self, hash: u64, args: &[u64]) -> Option<[u64; N]> {
         // SAFETY: called from `tick`, i.e. on the title's script thread; args are plain values.
         unsafe { self.shared.host.natives().call::<N>(hash, args) }
@@ -656,12 +668,12 @@ fn is_out(user: usize) -> bool {
     with(user, |m| m.shared.app().out).unwrap_or(false)
 }
 
-impl NativeMod for Digamma {
+impl NativeMod for GameDevice {
     const HAS_OVERLAY: bool = true;
     const HAS_MOUSE_LISTENER: bool = true;
 
     fn init(host: Host) -> Result<Self, String> {
-        let data = std::path::PathBuf::from(host.data_dir());
+        let data = moved::bring(host.data_dir().into(), |said| host.log(LogLevel::Info, said));
         let last = std::fs::read_to_string(data.join(ZOOM_FILE)).ok().and_then(|t| t.trim().parse::<f32>().ok());
         let last = last.filter(|z| z.is_finite()).unwrap_or(zoom::STEPS[SETTINGS[consoles::OPENS].first as usize - 1]);
         let values = Values::read(data.join(CONSOLES_FILE));
@@ -685,7 +697,8 @@ impl NativeMod for Digamma {
             chords: OnceLock::new(),
             flat: AtomicBool::new(false),
             hand: OnceLock::new(),
-            bill: OnceLock::new(),
+            extras: AtomicBool::new(false),
+            bill: Arc::new(bill::Bill::new(host)),
             lit: AtomicBool::new(false),
             cover: cover::Cover::default(),
             map: atms::Map::default(),
@@ -704,10 +717,7 @@ impl NativeMod for Digamma {
             Some(h) => _ = shared.hand.set(h),
             None => host.log(LogLevel::Error, "this PengVIn takes no phone apps (it needs ABI 1.7, 22 Dec 2026 or newer)"),
         }
-        if let Some(b) = bill::Bill::new(host) {
-            let _ = shared.bill.set(b);
-        }
-        host.log(LogLevel::Info, "digamma loaded");
+        host.log(LogLevel::Info, concat!("Game DeVIce ", env!("CARGO_PKG_VERSION"), " loaded"));
         Ok(Self {
             shared,
             thread: Mutex::new(None),
@@ -742,6 +752,11 @@ impl NativeMod for Digamma {
             Some(id)
         }));
         s.apply();
+        if let Some(id) = cfg.register_bool("extras", EXTRAS, EXTRAS_ABOUT, false, Some(on_extras), user) {
+            s.extras.store(cfg.get_bool(id), Ordering::Relaxed);
+        }
+        // From the start its tile is next to the Game Boy's.
+        s.bill.show(s.extras.load(Ordering::Relaxed));
         let button = |key: &str, label: &str, about: &str| cfg.register_button(key, label, about, on_button, user);
         let mut buttons = Vec::new();
         buttons.extend(button("clocks", page::SET_RTC, SET_RTC_ABOUT).map(|id| (id, None)));
@@ -784,7 +799,7 @@ impl NativeMod for Digamma {
         let audio = host.audio();
         let shared = Arc::clone(s);
         let thread = std::thread::Builder::new()
-            .name("digamma-emu".into())
+            .name("game-device-emu".into())
             .spawn(move || {
                 let run = AssertUnwindSafe(|| emulate(&shared, emu::Machine::new(data, audio, volume)));
                 if catch_unwind(run).is_err() {
@@ -810,7 +825,7 @@ impl NativeMod for Digamma {
         if player_ready {
             self.shared.block_game();
             self.phone();
-            if frame % 16 == 0 && let Some(ped) = self.call::<2>(PLAYER_PED_ID, &[]) {
+            if frame % 16 == 0 && self.shared.extras.load(Ordering::Relaxed) && let Some(ped) = self.call::<2>(PLAYER_PED_ID, &[]) {
                 self.shared.map.tick(&self.shared.host, ped);
             }
         } else {
@@ -871,16 +886,16 @@ impl NativeMod for Digamma {
     }
 }
 
-fn with<R>(user: usize, f: impl FnOnce(&Digamma) -> R) -> Option<R> {
+fn with<R>(user: usize, f: impl FnOnce(&GameDevice) -> R) -> Option<R> {
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `user` is the live mod registered in `register`.
-        (user != 0).then(|| f(unsafe { &*(user as *const Digamma) }))
+        (user != 0).then(|| f(unsafe { &*(user as *const GameDevice) }))
     }))
     .ok()
     .flatten()
 }
 unsafe extern "C" fn on_toggle(user: usize, _id: ActionId) {
-    with(user, Digamma::toggle);
+    with(user, GameDevice::toggle);
 }
 /// A main setting was changed in PengVIn's list.
 fn set_main(user: usize, id: ConfigId, v: f64) {
@@ -896,6 +911,10 @@ unsafe extern "C" fn on_choice(user: usize, id: ConfigId, v: u32) {
 }
 unsafe extern "C" fn on_slider(user: usize, id: ConfigId, v: f64) {
     set_main(user, id, v);
+}
+/// The emulator thread does the rest, which has the game that may have to be stored first.
+unsafe extern "C" fn on_extras(user: usize, _: ConfigId, on: bool) {
+    with(user, |m| m.shared.extras.store(on, Ordering::Relaxed));
 }
 unsafe extern "C" fn on_button(user: usize, id: ConfigId) {
     with(user, |m| {
@@ -918,4 +937,72 @@ unsafe extern "C" fn on_script(user: usize, _thread: usize, frame: u32) -> bool 
     with(user, |m| zoom::watch(&m.shared.host, frame)).unwrap_or(false)
 }
 unsafe extern "C" fn on_chord(_: usize, _: ActionId) {}
-declare_mod!(Digamma);
+unsafe extern "C" fn on_nothing(_: usize, _: ConfigId) {}
+
+/// Three lines, because PengVIn cuts its messages off at the end of one.
+const OLD_ONE: [&str; 3] = [
+    "Game DeVIce: its old version is still installed.",
+    "Delete the folder digamma-gbc in PengVIn's mods,",
+    "then start the game again. Your saves come along.",
+];
+
+/// What PengVIn starts: the mod, or only a word to the player while the old version is there and runs too (`moved`). The phone
+/// can't turn into two Game Boys.
+enum Start {
+    Mod(Box<GameDevice>),
+    OldOne(Host, OnceLock<Instant>, AtomicU32),
+}
+
+impl NativeMod for Start {
+    const HAS_OVERLAY: bool = GameDevice::HAS_OVERLAY;
+    const HAS_MOUSE_LISTENER: bool = GameDevice::HAS_MOUSE_LISTENER;
+
+    fn init(host: Host) -> Result<Self, String> {
+        if moved::old_one_runs(host.data_dir().as_ref()) {
+            host.log(LogLevel::Error, &OLD_ONE.join(" "));
+            return Ok(Self::OldOne(host, OnceLock::new(), AtomicU32::new(0)));
+        }
+        GameDevice::init(host).map(|m| Self::Mod(Box::new(m)))
+    }
+
+    fn register(&self, host: Host) -> Result<(), String> {
+        let Self::Mod(m) = self else {
+            // Where its settings would be.
+            host.config().register_button("waits", "Its old version is still installed", &OLD_ONE[1..].join(" "), on_nothing, 0);
+            return Ok(());
+        };
+        m.register(host)
+    }
+
+    fn tick(&self, frame: u32, dt: f64, player_ready: bool) {
+        match self {
+            Self::Mod(m) => m.tick(frame, dt, player_ready),
+            // The character is there long before the loading screen is gone, so this stays for two minutes.
+            Self::OldOne(host, since, told) => {
+                let times = told.load(Ordering::Relaxed);
+                if player_ready && times < 4 && since.get_or_init(Instant::now).elapsed().as_secs() >= u64::from(times) * 30 {
+                    told.store(times + 1, Ordering::Relaxed);
+                    OLD_ONE.iter().for_each(|line| host.toast(line, 30_000));
+                }
+            }
+        }
+    }
+
+    fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
+        matches!(self, Self::Mod(m) if m.on_mouse(buttons, dx, dy, wheel))
+    }
+
+    fn overlay(&self, surface: &Overlay) {
+        if let Self::Mod(m) = self {
+            m.overlay(surface);
+        }
+    }
+
+    fn shutdown(&self) {
+        if let Self::Mod(m) = self {
+            m.shutdown();
+        }
+    }
+}
+
+declare_mod!(Start);

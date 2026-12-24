@@ -28,6 +28,7 @@ enum Event {
 
 pub struct Bill {
     host: Host,
+    /// 0 while it isn't on the phone.
     id: AtomicU32,
     events: Mutex<VecDeque<Event>>,
 }
@@ -54,14 +55,28 @@ impl App for Tile {
 }
 
 impl Bill {
-    /// Adds the app; None when this PengVIn has no phone apps.
-    pub fn new(host: Host) -> Option<Arc<Self>> {
-        let bill = Arc::new(Self { host, id: AtomicU32::new(0), events: Mutex::new(VecDeque::new()) });
-        let icon = icon::pc();
-        let listing = Listing { key: "bills-pc", name: "Bill's PC", icon: Some((icon::SIDE, icon::SIDE, &icon)), ..Listing::default() };
-        let id = host.phone().add(&listing, Arc::new(Tile(bill.clone())))?;
-        bill.id.store(id, Ordering::Relaxed);
-        Some(bill)
+    pub fn new(host: Host) -> Self {
+        Self { host, id: AtomicU32::new(0), events: Mutex::new(VecDeque::new()) }
+    }
+
+    /// Puts the app on the phone, or takes it off.
+    pub fn show(self: &Arc<Self>, on: bool) {
+        let now = match self.id.load(Ordering::Relaxed) {
+            0 if on => {
+                let icon = icon::pc();
+                let listing = Listing { key: "bills-pc", name: "Bill's PC", icon: Some((icon::SIDE, icon::SIDE, &icon)), ..Listing::default() };
+                self.host.phone().add(&listing, Arc::new(Tile(self.clone()))).unwrap_or_else(|| {
+                    self.host.log(LogLevel::Warn, "this PengVIn doesn't take Bill's PC on the phone");
+                    0
+                })
+            }
+            id if id != 0 && !on => {
+                self.host.phone().remove(id);
+                0
+            }
+            _ => return,
+        };
+        self.id.store(now, Ordering::Relaxed);
     }
 
     fn note(&self, e: Event) {
@@ -117,6 +132,13 @@ impl Desk {
             self.paint(beat);
             self.painted = Some((Instant::now(), beat));
         }
+    }
+
+    /// The app is about to go: stores what was changed in it.
+    pub fn leave(&mut self, keeper: &mut Keeper, machine: &mut Machine) {
+        self.store(keeper, machine);
+        self.page = Page::Away;
+        self.bill.events.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     /// Reads the game.

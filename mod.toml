@@ -1,7 +1,7 @@
-name = "Digamma GBC"
-version = "0.5.0"
-author = "StrawberryEggRoll (port of Bentley734's Digamma, GPL-3.0; Game Boy Color model by wikiti, CC BY 4.0)"
-description = "Pull out a Game Boy Color and play your own GB, GBC, GBA, NES, SNES and Genesis games. For Pokemon Polished Crystal: a save editor on the phone, and healing and trades at every ATM."
-library = "libdigamma.so"
+name = "Game DeVIce"
+version = "0.5.1"
+author = "StrawberryEggRoll (port of Bentley734's Digamma, GPL-3.0; Game Boy Color model by Wikiti, CC BY 4.0)"
+description = "Pull out a Game Boy Color and play your own GB, GBC, GBA, NES, SNES and Genesis games. Optional extras for Pokemon Polished Crystal: a save editor on the phone, and healing and trades at every ATM."
+library = "libgame_device.so"
 abi = "1.7"
 enabled = true

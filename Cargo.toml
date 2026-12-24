@@ -1,7 +1,7 @@
-# Digamma GBC for PengVIn: a port of Bentley734/Digamma-PC (GPL-3.0) as a native mod (ABI v1).
+# Game DeVIce for PengVIn, a native mod (ABI v1) based on Bentley734/Digamma-PC (GPL-3.0).
 [package]
-name = "digamma"
-version = "0.5.0"
+name = "game-device"
+version = "0.5.1"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false

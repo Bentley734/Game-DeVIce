@@ -1,6 +1,6 @@
-# Digamma GBC for PengVIn
+# Game DeVIce for PengVIn
 
-A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) mod for the steely wheely automobiley (the car game): your character takes out a **Game Boy Color**, and you play your own cartridges on it. A port of Bentley734's [Digamma](https://github.com/Bentley734/Digamma-PC).
+A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) mod for the steely wheely automobiley (the car game): your character takes out a **Game Boy Color**, and you play your own cartridges on it. Based on Bentley734's [Digamma](https://github.com/Bentley734/Digamma-PC), with the [Game Boy Color model](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by Wikiti. Up to version 0.5.0 it was called **Digamma GBC** ([updating](#updating-from-digamma-gbc)).
 
 ![The character takes out the Game Boy Color, plays, looks closer and puts it away](docs/take-out.gif)
 
@@ -15,7 +15,7 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 - **Settings for each console**: its own shell colour, display filter, volume and more, if you want.
 - **Save states, Quick Resume and fast forward.**
 - **In the pause menu too** (with VISE installed), without your character.
-- **Extras for Pokémon Polished Crystal**: a save editor on the phone, and a Pokémon Center on every ATM.
+- **Optional extras for Pokémon Polished Crystal**: a save editor on the phone, and a Pokémon Center on every ATM. Off at first. More games may be added by request.
 
 ## Learn how I did this
 
@@ -63,7 +63,7 @@ Click the left stick (keyboard: G) for the next one, or push the right stick up 
 
 What's new: see [CHANGELOG.md](CHANGELOG.md).
 
-Get `digamma-gbc-<version>.zip` from [Releases](../../releases).
+Get `game-device-<version>.zip` from [Releases](../../releases).
 
 ## Requirements
 
@@ -76,11 +76,15 @@ Get `digamma-gbc-<version>.zip` from [Releases](../../releases).
 
 1. Close the game.
 2. Extract the zip into `~/.local/share/PengVIn/mods/`. Make the `mods` folder if it's missing.
-3. Check that `~/.local/share/PengVIn/mods/digamma-gbc/mod.toml` exists.
-4. Start the game once, so that the mod makes its folders, and copy your cartridge files (not zipped) into `~/.local/share/PengVIn/mods/.pengvin/data/digamma-gbc/roms/`.
+3. Check that `~/.local/share/PengVIn/mods/game-device/mod.toml` exists.
+4. Start the game once, so that the mod makes its folders, and copy your cartridge files (not zipped) into `~/.local/share/PengVIn/mods/.pengvin/data/game-device/roms/`.
 5. Press **F6**, or open the phone and choose **Game Boy Color**.
 
-Or let the PengVIn Launcher build it: **Mods** → **Browse** → **Sources**, add this repository's link, choose **Digamma GBC** and press **Install**.
+Or let the PengVIn Launcher do steps 2 and 3: **Mods** → **Browse** → **Sources**, add this repository's link, choose **Game DeVIce** and press **Install**.
+
+### Updating from Digamma GBC
+
+If you have version 0.5.0 or older, delete its folder `digamma-gbc` from `mods` first. Your cartridges, saves and settings aren't in there: the mod brings them along the first time it starts. Only keys that you've rebound need setting again.
 
 ## Controls
 
@@ -110,7 +114,7 @@ The buttons for taking it out, zoom and the handheld menu can be rebound in Paus
 
 ## Settings
 
-Pause → PengVIn → Mods → Digamma GBC:
+Pause → PengVIn → Mods → Game DeVIce:
 
 | | |
 |---|---|
@@ -120,6 +124,7 @@ Pause → PengVIn → Mods → Digamma GBC:
 | Volume | default **0.8** |
 | Zoom when it opens | a fixed step, or the last one you used |
 | Put away with | **L2 + R2**, or another pair of buttons |
+| Pokemon extras | [Bill's PC and the Pokémon Centers](#extras-for-pokémon-polished-crystal), default **Off** |
 | Set RTC | sets the clocks in all your cartridges |
 | Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo, Genesis | opens a page with the same settings once more, only for that console's cartridges, and with **Set RTC** for them |
 
@@ -129,7 +134,7 @@ What you change on a console's page gets a red mark and counts only while one of
 
 Some cartridges have a clock, like those of Pokémon Gold, Silver, Crystal, Ruby, Sapphire and Emerald, and of games made from them like Polished Crystal. It goes by your computer's clock, not by the time in the car game, and it keeps running while the Game Boy is put away and while the game is off.
 
-**Set RTC** makes the time in those games the real one, and shows what it is now. It only sets the clock; your saved game stays as it is. (Only a Polished Crystal game that was started without the cartridge's clock keeps its time in the saved game. There **Take back** in Bill's PC undoes it.) Two things to know:
+**Set RTC** makes the time in those games the real one, and shows what it is now. It only sets the clock; your saved game stays as it is. (Only a Polished Crystal game that was started without the cartridge's clock keeps its time in the saved game. There **Take back** in Bill's PC, one of the [extras](#extras-for-pokémon-polished-crystal), undoes it.) Two things to know:
 
 - Start the game once before, or save in it for Ruby, Sapphire and Emerald.
 - When summer time starts or ends, press it again.
@@ -138,11 +143,22 @@ Some cartridges have a clock, like those of Pokémon Gold, Silver, Crystal, Ruby
 
 ### Saves from other emulators
 
-Put the Game Boy away and copy the `.sav` into `~/.local/share/PengVIn/mods/.pengvin/data/digamma-gbc/saves/`, into the folder that its cartridge has in `roms`, and name it like the cartridge file with `.sav` added. For `roms/GBC/Crystal.gbc` that's `saves/GBC/Crystal.gbc.sav`. If there's a clock at its end, it goes on from there. If you've played that cartridge here before, choose **Restart game** in the handheld menu afterwards.
+Put the Game Boy away and copy the `.sav` into `~/.local/share/PengVIn/mods/.pengvin/data/game-device/saves/`, into the folder that its cartridge has in `roms`, and name it like the cartridge file with `.sav` added. For `roms/GBC/Crystal.gbc` that's `saves/GBC/Crystal.gbc.sav`. If there's a clock at its end, it goes on from there. If you've played that cartridge here before, choose **Restart game** in the handheld menu afterwards.
 
-## Pokémon Polished Crystal
+## Extras for Pokémon Polished Crystal
 
-For [Polished Crystal 3.2.3](https://github.com/Rangi42/polishedcrystal), drawn with the cartridge's own letters, frames and sprites. Without that cartridge they say so and change nothing.
+The mod has some integrations with one cartridge, [Pokémon Polished Crystal 3.2.3](https://github.com/Rangi42/polishedcrystal). **Pokemon extras** in the mod's settings switches them on and off, without a restart:
+
+| Pokemon extras | |
+|---|---|
+| **Off** (at first) | Just the Game Boy |
+| **On** | **Bill's PC** on the phone: edit your saved game |
+| | **A Pokémon Center** on every ATM: heal and trade |
+
+- **Cartridges:** tested with Pokémon Polished Crystal 3.2.3, and they only work with that one. Other cartridges and other versions stay as they are.
+- **More games** may be added by request: open an [issue](../../issues).
+
+![Pokemon extras in the mod's settings](docs/extras.jpg)
 
 | Bill's PC on the phone | A Pokémon Center on an ATM |
 |---|---|
@@ -155,6 +171,8 @@ For [Polished Crystal 3.2.3](https://github.com/Rangi42/polishedcrystal), drawn 
 | The way in: X on the bank's first page |
 |---|
 | ![The bank's page with the Poké Center button](docs/atm.jpg) |
+
+Both are drawn with the cartridge's own letters, frames and sprites.
 
 **Bill's PC**, a second tile on the phone, changes the game you're playing, or your saved game if none is running:
 
@@ -179,21 +197,21 @@ For [Polished Crystal 3.2.3](https://github.com/Rangi42/polishedcrystal), drawn 
 
 ## Uninstall
 
-Delete the `digamma-gbc` folder. Your saves stay in `~/.local/share/PengVIn/mods/.pengvin/data/digamma-gbc/`.
+Delete the `game-device` folder. Your saves stay in `~/.local/share/PengVIn/mods/.pengvin/data/game-device/`.
 
 ## Building
 
 ```sh
-cargo build --release   # target/release/libdigamma.so
+cargo build --release   # target/release/libgame_device.so
 cargo test --release
 ```
 
-Needs a C compiler. What the parts do, and how to change the model and the screen: [SWAP-THE-PHONE.md](SWAP-THE-PHONE.md). Put `libdigamma.so` next to `mod.toml` in a folder named `digamma-gbc`. `crates/pengvin-mod` is a copy of PengVIn's mod library (ABI 1.7), `upstream` has Digamma's emulator setup and the cores. The tests that need a Polished Crystal cartridge take its path from `DG_PK_ROM` and are skipped without it.
+Needs a C compiler. What the parts do, and how to change the model and the screen: [SWAP-THE-PHONE.md](SWAP-THE-PHONE.md). Put `libgame_device.so` next to `mod.toml` in a folder named `game-device`. `crates/pengvin-mod` is a copy of PengVIn's mod library (ABI 1.7), `upstream` has Digamma's emulator setup and the cores. The tests that need a Polished Crystal cartridge take its path from `DG_PK_ROM` and are skipped without it.
 
 ## Credits and license
 
 - [Digamma](https://github.com/Bentley734/Digamma-PC) by Bentley734 (GPL-3.0): the original mod, its idea and its emulator setup. Cores: binjgb, mGBA, FCEUmm, LakeSnes and ClownMDEmu.
-- The model: ["Game Boy Color"](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by wikiti, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rebuilt with fewer polygons, given the other systems' buttons and repainted for the other shell colours.
+- The model: ["Game Boy Color"](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by [Wikiti](https://sketchfab.com/wikiti), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rebuilt with fewer polygons, given the other systems' buttons and repainted for the other shell colours.
 - How the characters' skeletons are laid out: KLVS (Villain Wear) and Z-ROX (Modmee).
 - [Polished Crystal](https://github.com/Rangi42/polishedcrystal) by Rangi and contributors, and the symbol file that tells where its data is.
 - Game Boy, Nintendo and Pokémon belong to their owners. Not affiliated with them, the game's makers or PengVIn. No cartridges, BIOS files or game files are included.

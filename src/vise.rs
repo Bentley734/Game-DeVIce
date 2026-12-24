@@ -22,7 +22,7 @@ use pengvin_mod::{Host, LogLevel, Utf8};
 pub const LABEL: &str = "Game Boy Color";
 const TOPIC_READY: &str = "vise:ready";
 const TOPIC_REGISTER_PLUGIN: &str = "vise:register_plugin";
-const PLUGIN_NAME: &str = "Digamma GBC";
+const PLUGIN_NAME: &str = "Game DeVIce";
 
 const VISE_OK: i32 = 0;
 const VISE_ERR_ABI_MISMATCH: i32 = 2;

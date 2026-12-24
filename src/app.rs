@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn the_last_cartridge_is_in_from_the_start() {
-        let data = std::env::temp_dir().join(format!("digamma-last-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("game-device-last-{}", std::process::id()));
         assert_eq!(App::new(data.clone()).system, None);
         std::fs::write(data.join("last"), "SNES/Some Game.sfc\n").unwrap();
         assert_eq!(App::new(data.clone()).system, None, "that file is gone");

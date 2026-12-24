@@ -538,7 +538,7 @@ pub mod tests {
 
     /// A folder for a test's files, empty.
     pub fn folder(name: &str) -> PathBuf {
-        let data = std::env::temp_dir().join(format!("digamma-{name}-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("game-device-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         for d in ["roms", "saves", "states"] {
             std::fs::create_dir_all(data.join(d)).unwrap();

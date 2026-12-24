@@ -1,5 +1,12 @@
 # Changelog
 
+## Windows 0.5.1-r11.1
+
+- Setup now prepares the full 3D model by default. It reuses a verified display or finds your game folder through VODKA or LMB and builds the mesh locally. Game files stay untouched.
+- Use **Game folder…** or **Screen file…** if detection fails, or continue with **Standard display**. The [Windows guide](WINDOWS.md#full-3d-model) covers all three options.
+- The artwork fills the left side of setup. The Licenses link is now at the top right.
+- The r11 plugin and VISE requirements are unchanged.
+
 ## Windows 0.5.1-r11
 
 - Single-file Windows setup for VODKA and LMB with launcher detection, an offline 3D mesh builder, backups and rollback on failure.

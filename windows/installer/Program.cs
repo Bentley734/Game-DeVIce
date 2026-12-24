@@ -12,9 +12,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Game DeVIce for Windows")]
 [assembly: AssemblyDescription("Windows x64 installer for VODKA and LMB")]
 [assembly: AssemblyCompany("Bentley734")]
-[assembly: AssemblyVersion("0.5.1.11")]
-[assembly: AssemblyFileVersion("0.5.1.11")]
-[assembly: AssemblyInformationalVersion("0.5.1-r11")]
+[assembly: AssemblyVersion("0.5.1.12")]
+[assembly: AssemblyFileVersion("0.5.1.12")]
+[assembly: AssemblyInformationalVersion("0.5.1-r11.1")]
 
 namespace GameDeviceSetup
 {
@@ -105,7 +105,8 @@ namespace GameDeviceSetup
         readonly Panel pane;
         readonly Label progress, heading;
         bool vodka;
-        string root, model;
+        bool automatic = true;
+        string root, model, gameDir;
         Installer plan;
         TextBox destination;
         string[] homes = { Installer.DefaultRoot(true), Installer.DefaultRoot(false) };
@@ -124,26 +125,17 @@ namespace GameDeviceSetup
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var space = Screen.FromPoint(Cursor.Position).WorkingArea;
             using (var g = CreateGraphics())
-                scale = Math.Min(g.DpiX / 96f, Math.Min((space.Width - 20)/1000f,(space.Height - 62)/528f));
-            ClientSize = new Size(S(1000),S(528));
+                scale = Math.Min(g.DpiX / 96f, Math.Min((space.Width - 20)/1144f,(space.Height - 62)/528f));
+            ClientSize = new Size(S(1144),S(528));
             small = new Font("Segoe UI",S(13),FontStyle.Regular,GraphicsUnit.Pixel);
             copy = new Font("Segoe UI",S(15),FontStyle.Regular,GraphicsUnit.Pixel);
             strong = new Font("Segoe UI",S(15),FontStyle.Bold,GraphicsUnit.Pixel);
             big = new Font("Segoe UI",S(29),FontStyle.Bold,GraphicsUnit.Pixel);
-            Controls.Add(new Artwork { Bounds = Box(0,0,560,420) });
-            var footer = new Panel { Bounds = Box(0,420,560,108), BackColor = Color.FromArgb(32,26,42) };
-            Controls.Add(footer);
-            LabelAt(footer,"Game DeVIce",28,14,312,44,big,Color.White);
-            LabelAt(footer,"Windows x64    /    v0.5.1-r11    /    Game 1.0.2.1",30,61,393,26,copy,Soft);
-            var licenses = new LinkLabel {
-                Bounds = Box(420,56,112,34), Text = "Licenses", TextAlign = ContentAlignment.MiddleRight,
-                ActiveLinkColor = Color.White, LinkColor = Pink, Font = copy, LinkBehavior = LinkBehavior.HoverUnderline
-            };
-            licenses.LinkClicked += delegate { ShowLicenses(); };
-            footer.Controls.Add(licenses);
-            progress = LabelAt(this,"",592,22,375,22,strong,Pink);
-            heading = LabelAt(this,"",590,52,402,44,big,Color.White);
-            pane = new Panel { Bounds = Box(592,106,376,400), BackColor = Dark };
+            Controls.Add(new Artwork { Bounds = Box(0,0,704,528) });
+            progress = LabelAt(this,"",736,22,272,22,strong,Pink);
+            LinkAt(this,"Licenses",1012,20,100,26,ShowLicenses);
+            heading = LabelAt(this,"",734,52,402,44,big,Color.White);
+            pane = new Panel { Bounds = Box(736,106,376,400), BackColor = Dark };
             Controls.Add(pane);
             vodka = Installer.LooksLike(homes[0],true) || !Installer.LooksLike(homes[1],false);
             root = homes[vodka ? 0 : 1];
@@ -158,6 +150,15 @@ namespace GameDeviceSetup
             return label;
         }
         void Note(string text,int y,int height) { LabelAt(pane,text,0,y,376,height,copy,Soft); }
+        void LinkAt(Control host,string text,int x,int y,int w,int h,Action click)
+        {
+            var link = new LinkLabel {
+                Bounds = Box(x,y,w,h), Text = text, TextAlign = ContentAlignment.MiddleRight,
+                ActiveLinkColor = Color.White, LinkColor = Pink, Font = copy, LinkBehavior = LinkBehavior.HoverUnderline
+            };
+            link.LinkClicked += delegate { click(); };
+            host.Controls.Add(link);
+        }
         Choice ButtonAt(string text,int x,int y,int width,int height,Action click,bool primary = false)
         {
             var button = new Choice { Text = text, Bounds = Box(x,y,width,height), Primary = primary, Font = strong };
@@ -179,6 +180,7 @@ namespace GameDeviceSetup
             if (vodka == isVodka) return;
             homes[vodka ? 0 : 1] = destination.Text;
             vodka = isVodka;
+            gameDir = model = null;
             root = homes[vodka ? 0 : 1];
             Choose();
         }
@@ -208,24 +210,54 @@ namespace GameDeviceSetup
                         destination.ScrollToCaret();
                     }
             });
-            LabelAt(pane,"Full 3D model",0,199,163,25,strong,Color.White);
-            LabelAt(pane,model == null ? "Optional" : "Verified",171,199,194,25,copy,Pink);
-            Note(model == null ? "Setup reuses an installed model. To build one, select your original phone screen file." :
-                "Ready to build from " + Path.GetFileName(model) + ".",227,47);
-            ButtonAt(model == null ? "Choose screen file…" : "Remove selection",0,281,203,38,PickMesh);
+            bool manual = model != null || gameDir != null;
+            LabelAt(pane,automatic ? "Full 3D model" : "Standard display",0,199,190,25,strong,Color.White);
+            LinkAt(pane,manual ? "Reset to automatic" : automatic ? "Standard display" : "Use full 3D model",
+                190,199,186,25,delegate {
+                    root = destination.Text.Trim();
+                    automatic = manual || !automatic;
+                    gameDir = model = null;
+                    Choose();
+                });
+            if (automatic)
+            {
+                Note(manual ? (model != null ? "Screen file selected\n" + Path.GetFileName(model) :
+                    "Game folder selected\n" + gameDir) :
+                    "Setup uses your launcher’s game folder. You only need the options below if detection fails.",227,47);
+                ButtonAt("Game folder…",0,283,183,40,PickGame);
+                ButtonAt("Screen file…",193,283,183,40,PickMesh);
+            }
+            else Note("Skip building the model. Any existing display stays in place.",227,47);
             ButtonAt("Review installation",0,351,376,48,Review,true);
+        }
+        void PickGame()
+        {
+            root = destination.Text.Trim().Trim('"');
+            using (var dialog = new FolderBrowserDialog {
+                Description = "Choose the game 1.0.2.1 folder containing levels.rpf and game_scarlett_master.exe.",
+                SelectedPath = gameDir ?? GamePaths.Lookup(root,vodka) ?? "", ShowNewFolderButton = false })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    GameArchive.ReadMesh(dialog.SelectedPath);
+                    gameDir = dialog.SelectedPath;
+                    model = null;
+                    Choose();
+                }
+                catch (Exception ex) { Warn(ex); }
+            }
         }
         void PickMesh()
         {
             root = destination.Text.Trim();
-            if (model != null) { model = null; Choose(); return; }
             using (var dialog = new OpenFileDialog {
                 Title = "Select le_screen_b_smartphone_01a from game 1.0.2.1",
                 Filter = "Phone screen (*.zdr, *.#dr, *.rsc)|*.zdr;*.#dr;*.rsc|All files (*.*)|*.*",
                 CheckFileExists = true, RestoreDirectory = true })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                try { Installer.ReadMesh(dialog.FileName); model = dialog.FileName; Choose(); }
+                try { Installer.ReadMesh(dialog.FileName); model = dialog.FileName; gameDir = null; Choose(); }
                 catch (Exception ex) { Warn(ex); }
             }
         }
@@ -236,7 +268,7 @@ namespace GameDeviceSetup
         void Review()
         {
             root = destination.Text.Trim().Trim('"');
-            try { plan = new Installer(root,vodka,model); }
+            try { plan = new Installer(root,vodka,model,gameDir,automatic); }
             catch (Exception ex) { Warn(ex); return; }
             ShowPlan();
         }
@@ -254,7 +286,7 @@ namespace GameDeviceSetup
                 "\r\n\r\nKeep your cartridges, saves and preferences.";
             TextArea(pane,summary,0,56,376,275,copy);
             ButtonAt("Back",0,351,106,48,Choose);
-            ButtonAt(verb,116,351,260,48,RunInstall,true);
+            ButtonAt(plan.Full ? verb : verb + " standard display",116,351,260,48,RunInstall,true);
         }
         void RunInstall()
         {

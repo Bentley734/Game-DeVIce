@@ -2,15 +2,15 @@
 
 Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
 
-**[Download the Windows installer](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11/Game-DeVIce-0.5.1-r11-Setup.exe)** · [Manual ZIP, source and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11) · [Windows guide](WINDOWS.md)
+**[Download the Windows installer](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11.1/Game-DeVIce-0.5.1-r11.1-Setup.exe)** · [Manual ZIP, source and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) · [Windows guide](WINDOWS.md)
 
 ![Game DeVIce installer with VODKA and LMB launcher selection](docs/windows-setup.png)
 
-1. Close the game. Run the standalone EXE and select your launcher. Setup checks for VISE and shows what will change.
-2. For the full 3D model, reuse an installed mesh or choose your own [standard phone display file](WINDOWS.md#full-3d-model). Without it, you can use the standard display and HUD.
+1. Close the game. Run the installer and choose VODKA or LMB. Setup checks for VISE and uses the launcher’s saved game folder to prepare the [full 3D model](WINDOWS.md#full-3d-model) automatically. It reuses a verified model if one is already installed.
+2. Review the changes and install. If setup cannot find the game, use **Game folder…** or **Screen file…**, or continue with **Standard display**. You can add the full model later.
 3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** on the phone. Press **Ctrl+Shift+G** for the HUD.
 
-The full model has raised controls, a working LCD and 21 finishes. Open Settings with **Triangle**, **Y** or **F2** in the library. Use left and right on **Shell** to change colours live.
+The r11.1 update changes setup only. The r11 plugin still provides raised controls, a working LCD and 21 finishes on the full model. Open Settings with **Triangle**, **Y** or **F2** in the library. Use left and right on **Shell** to change colours live.
 
 ![All 21 shell finishes rendered offline, from Atomic Purple to Black](docs/windows-shells.png)
 

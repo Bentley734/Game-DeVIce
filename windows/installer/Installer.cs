@@ -81,7 +81,10 @@ namespace GameDeviceSetup
         internal readonly bool Vodka;
         internal bool Full, EnableLoader, ParkPlayer, AlreadyInstalled, Update;
         internal string MeshInfo, Backup;
-        readonly string donor;
+        readonly string donor, selectedGame;
+        readonly bool automatic;
+        bool ExplicitSource { get { return donor != null || selectedGame != null; } }
+        string gameSource;
         readonly Dictionary<string, byte[]> files;
         readonly Dictionary<string, string> expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly List<string> folders = new List<string>();
@@ -90,6 +93,11 @@ namespace GameDeviceSetup
 
         internal static string DefaultRoot(bool vodka)
         {
+            if (vodka)
+            {
+                string configured = GamePaths.VodkaRoot();
+                if (configured != null) return configured;
+            }
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 vodka ? "VODKA" : @"larp-more-better\bin");
         }
@@ -199,7 +207,8 @@ namespace GameDeviceSetup
                 string value = s.Substring(s.IndexOf('=') + 1).Trim().Trim('"');
                 if (key == "enable_stream_overrides" && !new[] { "true", "1", "yes", "on" }.Contains(value.ToLowerInvariant()))
                 {
-                    Require(donor == null, "Stream overrides are disabled in " + path + ". Enable them before adding the full model.");
+                    Require(!ExplicitSource, "Stream overrides are disabled in " + path + ". Enable them before adding the full model.");
+                    MeshInfo = "Standard display. Stream overrides are disabled in vise-vfs.ini.";
                     return null;
                 }
                 if (key == "stream_dir") folder = value.Replace('/','\\').TrimEnd('\\');
@@ -207,46 +216,82 @@ namespace GameDeviceSetup
             if (!folder.Equals(Stream,StringComparison.OrdinalIgnoreCase) &&
                 !folder.StartsWith(Stream + "\\",StringComparison.OrdinalIgnoreCase))
             {
-                Require(donor == null, "Custom stream directory detected. Use the manual 3D instructions in WINDOWS.md.");
+                Require(!ExplicitSource, "Custom stream directory detected. Use the manual 3D instructions in WINDOWS.md.");
+                MeshInfo = "Standard display. Your custom stream directory requires manual setup. See WINDOWS.md.";
                 return null;
             }
             return folder;
         }
 
+        bool CanStream(bool ready, string message)
+        {
+            if (ready) return true;
+            Require(!ExplicitSource, message);
+            MeshInfo = "Standard display. " + message;
+            return false;
+        }
+
         void PlanMesh()
         {
+            bool active = File.Exists(At(ActiveLoader));
+            if (!active && !automatic && !ExplicitSource) return;
+            if (!CanStream(active || File.Exists(At(ParkedLoader)),
+                "Install the VISE stream loader (vise-vfs.asi) for the full model.")) return;
             string folder = StreamFolder();
             if (folder == null) return;
             FindMesh(At(folder));
-            if (existingMesh == null && donor == null)
-            {
-                MeshInfo = "Standard display. You can add the full model later.";
-                return;
-            }
-            bool active = File.Exists(At(ActiveLoader));
-            bool disabled = File.Exists(At(ParkedLoader));
-            Require(active || disabled, "Install the VISE stream loader (vise-vfs.asi) for the full model.");
+            if (existingMesh == null && !automatic && !ExplicitSource) return;
             if (!active)
             {
-                Require(!File.Exists(At(Config)) && !File.Exists(At(@"plugins\" + Config)),
-                    "Your VISE stream loader has a custom configuration. Enable it manually before adding the model.");
+                if (!CanStream(!File.Exists(At(Config)) && !File.Exists(At(@"plugins\" + Config)),
+                    "Your VISE stream loader has a custom configuration. Enable it manually before adding the model.")) return;
                 string digest = Package.FileHash(At(ParkedLoader));
-                Require(digest == "6F152115B392F7CDB242E24F955233077D4F859680B743B72F9A158732BBFAB1" ||
+                if (!CanStream(digest == "6F152115B392F7CDB242E24F955233077D4F859680B743B72F9A158732BBFAB1" ||
                     digest == "8A81AF8C9EDAE25C7EC60ABED171D5F4F783DF39A0D7072C9A75504862F13923",
-                    "Enable your version of vise-vfs.asi in VISE before adding the full model.");
-                EnableLoader = true;
-                files.Add(Config, Encoding.ASCII.GetBytes(Scope));
+                    "Enable your version of vise-vfs.asi in VISE before adding the full model.")) return;
+                if (!CanStream(existingMesh == null ||
+                    existingMesh.StartsWith(At(Stream + @"\GameDevice") + "\\", StringComparison.OrdinalIgnoreCase),
+                    "Enable VISE manually to use your existing display outside the GameDevice folder.")) return;
             }
             if (existingMesh == null)
             {
+                byte[] mesh;
+                if (donor != null) mesh = ReadMesh(donor);
+                else
+                {
+                    gameSource = selectedGame ?? GamePaths.Lookup(Root, Vodka);
+                    if (gameSource == null)
+                    {
+                        MeshInfo = "Standard display. Setup couldn’t find your game. Go back and choose Game folder for the full 3D model.";
+                        return;
+                    }
+                    try { mesh = GameArchive.ReadMesh(gameSource); }
+                    catch (Exception ex)
+                    {
+                        if (ExplicitSource || !(ex is IOException || ex is InvalidDataException ||
+                            ex is UnauthorizedAccessException)) throw;
+                        MeshInfo = "Standard display. Setup couldn’t verify the screen in levels.rpf. Go back and choose a 1.0.2.1 game folder or screen file.";
+                        return;
+                    }
+                }
                 if (folder.Equals(Stream, StringComparison.OrdinalIgnoreCase)) folder += @"\GameDevice";
-                files.Add(folder + "\\" + ScreenMesh.FileName, ReadMesh(donor));
+                files.Add(folder + "\\" + ScreenMesh.FileName, mesh);
+            }
+            if (!active)
+            {
+                EnableLoader = true;
+                files.Add(Config, Encoding.ASCII.GetBytes(Scope));
             }
             Full = true;
-            MeshInfo = existingMesh == null ? "Install the verified full 3D display." : "Reuse the verified full 3D display.";
+            MeshInfo = existingMesh != null ? "Reuse the verified full 3D display." :
+                donor != null ? "Install the full 3D model from your screen file." :
+                "Build the full 3D model from your verified game files. The game archive stays unchanged.";
         }
 
         internal Installer(string root, bool vodka, string model)
+            : this(root, vodka, model, null, true) { }
+
+        internal Installer(string root, bool vodka, string model, string gameDir, bool autoDetect)
         {
             Require(!String.IsNullOrWhiteSpace(root), "Choose the launcher folder first.");
             Root = Path.GetFullPath(root).TrimEnd('\\');
@@ -254,6 +299,8 @@ namespace GameDeviceSetup
             CheckPath(Root);
             Vodka = vodka;
             donor = model;
+            selectedGame = gameDir;
+            automatic = autoDetect;
             Require(LooksLike(Root, vodka), vodka ? "Choose the VODKA folder containing vodka.exe or vodka-vicki-0.9.2.exe."
                                                : "Choose the LMB bin folder containing larp.exe or larp-znver5.exe.");
             Require(File.Exists(At("vise_core.dll")) && Directory.Exists(At("plugins")),
@@ -265,9 +312,8 @@ namespace GameDeviceSetup
             if (ParkPlayer) Require(!Directory.Exists(At(Parked)) && !File.Exists(At(Parked)),
                 "Both Digamma folders exist. Resolve the duplicate manually before installing.");
             files = Package.Read();
-            // Reuse an existing model without making an opt-in loader change.
-            if (model != null || File.Exists(At(ActiveLoader))) PlanMesh();
-            if (!Full) MeshInfo = "Standard display. You can add the full model later.";
+            MeshInfo = "Standard display. You can add the full model later.";
+            PlanMesh();
             foreach (string rel in files.Keys)
             {
                 string path = At(rel);
@@ -346,8 +392,9 @@ namespace GameDeviceSetup
         {
             CheckStopped(Root);
             // Recheck the same plan after the user reads the review screen.
-            var fresh = new Installer(Root, Vodka, donor);
+            var fresh = new Installer(Root, Vodka, donor, selectedGame, automatic);
             Require(fresh.EnableLoader == EnableLoader && fresh.ParkPlayer == ParkPlayer &&
+                fresh.Full == Full && fresh.gameSource == gameSource && fresh.MeshInfo == MeshInfo &&
                 fresh.existingMesh == existingMesh && fresh.files.Count == files.Count &&
                 files.Keys.All(k => fresh.files.ContainsKey(k) && fresh.expected[k] == expected[k]
                 && Package.Hash(fresh.files[k]) == Package.Hash(files[k])), "The install plan changed. Review it again.");

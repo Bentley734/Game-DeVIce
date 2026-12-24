@@ -106,7 +106,7 @@ def source_paths():
         raise ValueError("tests/demo.gbc is not the original homebrew fixture")
     required = {'src/windows.rs', 'windows/world.cpp'}
     required.update('windows/installer/' + name for name in (
-        'ScreenMesh.cs', 'Cover.jpg', 'Installer.cs', 'Program.cs', 'build.cmd',
+        'ScreenMesh.cs', 'GameArchive.cs', 'GamePaths.cs', 'Cover.jpg', 'Installer.cs', 'Program.cs', 'build.cmd',
         'test.cmd', 'InstallerTests.cs', 'Setup.ico', 'setup.manifest'))
     if not required <= files:
         raise ValueError(f"missing project sources: {sorted(required - files)}")
@@ -115,7 +115,7 @@ def source_paths():
 
 def main():
     paths = source_paths()
-    name = 'Game-DeVIce-0.5.1-r11-VODKA-LMB'
+    name = 'Game-DeVIce-0.5.1-r11.1-VODKA-LMB'
     binary = Path('target/GameDevice.asi')
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     dest = Path('dist')

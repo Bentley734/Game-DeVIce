@@ -251,6 +251,146 @@ namespace GameDeviceSetup
             Check(before == Snapshot(active), "Conflicting override was changed");
         }
 
+        // Put launcher settings in scratch, separate from any input game folder.
+        // Both JSON and basic TOML strings escape Windows path separators.
+        static string GameLauncher(string name, bool vodka, string game)
+        {
+            string root = Fixture(vodka ? name : Path.Combine(name, "bin"), vodka ? "vodka.exe" : "larp.exe");
+            Write(root, Installer.ActiveLoader, "existing loader");
+            string escaped = game.TrimEnd('\\').Replace("\\", "\\\\") + "\\\\";
+            if (vodka)
+                Write(root, "launcher-config.json", "{\"paths\":{\"gameDir\":\"" + escaped +
+                    "\",\"larpExe\":\"" + Path.Combine(root, "vodka.exe").Replace("\\", "\\\\") + "\"}}");
+            else
+                Write(Path.GetDirectoryName(root), "lmb.toml",
+                    "[other]\r\ngame_dir = 'ignore'\r\n[meta]\r\ngame_dir = \"" + escaped + "\" # game\r\n");
+            return root;
+        }
+
+        static void GameHints()
+        {
+            string game = Path.Combine(scratch, "GTA #1 \u00e9");
+            string v = GameLauncher("hint-v", true, game);
+            string l = GameLauncher("hint-l", false, game);
+            Write(game, "levels.rpf", "fixture");
+            Check(GamePaths.Lookup(v, true) == null && GamePaths.Lookup(l, false) == null,
+                "Accepted a game folder without its executable");
+            Write(game, "game_scarlett_master.exe");
+            Check(GamePaths.Lookup(v, true) == game && GamePaths.Lookup(l, false) == game,
+                "Escaped or trailing path separator in launcher settings");
+            Write(v, "launcher-config.json", File.ReadAllText(Path.Combine(v, "launcher-config.json"))
+                .Replace("vodka.exe", "missing.exe"));
+            Check(GamePaths.Lookup(v, true) == null, "Accepted a mismatched VODKA core");
+            Write(v, "launcher-config.json", "{");
+            Check(GamePaths.Lookup(v, true) == null, "Malformed VODKA settings");
+            string literal = "[meta]\ngame_dir = '" + game + "' # literal\n";
+            Write(Path.GetDirectoryName(l), "lmb.toml", literal);
+            Check(GamePaths.Lookup(l, false) == game, "Lost a quoted # in LMB settings");
+            Write(Path.GetDirectoryName(l), "lmb.toml", literal + literal);
+            Check(GamePaths.Lookup(l, false) == null, "Accepted ambiguous LMB game paths");
+        }
+
+        static void UnsupportedGame()
+        {
+            string game = Path.Combine(scratch, "unsupported-game");
+            Write(game, "game_scarlett_master.exe");
+            Write(game, "levels.rpf", "unsupported layout");
+            string root = GameLauncher("unsupported-v", true, game);
+            Check(GamePaths.Lookup(root, true) == game, "Unsupported fixture was never detected");
+            string before = Snapshot(root);
+            Reject(() => GameArchive.ReadMesh(game), "1.0.2.1");
+            Reject(() => new Installer(root, true, null, game, true), "1.0.2.1");
+            var fallback = new Installer(root, true, null);
+            Check(!fallback.Full && !fallback.EnableLoader && fallback.MeshInfo.Contains("levels.rpf") &&
+                before == Snapshot(root),
+                "Unsupported automatic game source changed the plan or wrote files");
+            fallback.Install();
+            VerifyPayload(root);
+            Check(!Directory.Exists(fallback.At(@"mods\stream")) && !File.Exists(fallback.At(Config)),
+                "Unsupported automatic source changed VFS");
+        }
+
+        static void GameSource(string game)
+        {
+            // Never copy or snapshot the input game. Compare metadata only.
+            var archive = new FileInfo(Path.Combine(game, "levels.rpf"));
+            long size = archive.Length;
+            DateTime modified = archive.LastWriteTimeUtc;
+            byte[] mesh = GameArchive.ReadMesh(game);
+            Check(mesh.Length == 39344 && Package.Hash(mesh) == ScreenMesh.ExpandedHash,
+                "Game source differs from the verified full model");
+            foreach (bool vodka in new[] { true, false })
+            {
+                string root = GameLauncher(vodka ? "auto-v" : "auto-l", vodka, game);
+                string before = Snapshot(root);
+                var automatic = new Installer(root, vodka, null);
+                Check(automatic.Full && !automatic.EnableLoader && before == Snapshot(root),
+                    "Automatic game source plan failed for " + root);
+                automatic.Install();
+                VerifyPayload(root);
+                Check(Package.FileHash(automatic.At(Profile)) == ScreenMesh.ExpandedHash &&
+                    File.ReadAllText(automatic.At(Installer.ActiveLoader)) == "existing loader",
+                    "Automatic install changed the loader or installed a different model");
+            }
+            string manual = Fixture("manual-game");
+            Write(manual, Installer.ActiveLoader, "existing loader");
+            Write(manual, "vodka-portable.txt");
+            var explicitPlan = new Installer(manual, true, null, game, true);
+            Check(explicitPlan.Full, "Explicit folder without launcher settings was ignored");
+            explicitPlan.Install();
+            Check(Package.FileHash(explicitPlan.At(Profile)) == ScreenMesh.ExpandedHash,
+                "Explicit game source did not survive review");
+            string standard = GameLauncher("opt-out", false, game);
+            var skip = new Installer(standard, false, null, null, false);
+            Check(!skip.Full && !skip.EnableLoader, "Ignored opt-out with valid game settings");
+            skip.Install();
+            VerifyPayload(standard);
+            Check(!Directory.Exists(skip.At(@"mods\stream")) && !File.Exists(skip.At(Config)),
+                "Opt-out still added the model or VFS settings");
+            archive.Refresh();
+            Check(archive.Length == size && archive.LastWriteTimeUtc == modified, "Game archive metadata changed");
+        }
+
+        static void ReviewGameSource(string game)
+        {
+            string root = GameLauncher("review-game", true, game);
+            string config = Path.Combine(root, "launcher-config.json");
+            string settings = File.ReadAllText(config);
+            var plan = new Installer(root, true, null);
+            Check(plan.Full, "Missing automatic model at review");
+            Write(root, "launcher-config.json", "{}");
+            string before = Snapshot(root);
+            Reject(plan.Install, "changed");
+            Check(before == Snapshot(root), "Changing game path after review wrote files");
+            Write(root, "launcher-config.json", settings);
+            new Installer(root, true, null).Install();
+            Write(root, "launcher-config.json", "{}");
+            before = Snapshot(root);
+            var reuse = new Installer(root, true, null);
+            Check(reuse.Full && reuse.AlreadyInstalled, "Valid model required the original game again");
+            reuse.Install();
+            Check(before == Snapshot(root), "Existing model was replaced during repair");
+        }
+
+        static void AutoLoader(string game, string loader)
+        {
+            string root = GameLauncher("auto-disabled", true, game);
+            string inactive = Path.Combine(root, Installer.ParkedLoader);
+            // Replace only the fixture's mock loader with a supported parked copy.
+            File.Delete(Path.Combine(root, Installer.ActiveLoader));
+            ParkLoader(root, loader);
+            var skip = new Installer(root, true, null, null, false);
+            skip.Install();
+            Check(File.Exists(inactive) && !File.Exists(skip.At(Config)) && !File.Exists(skip.At(Profile)),
+                "Opt-out with a known game changed the disabled loader");
+            var plan = new Installer(root, true, null);
+            Check(plan.Full && plan.EnableLoader && File.Exists(inactive), "Missing loader change on review");
+            plan.Install();
+            Check(!File.Exists(inactive) && Package.FileHash(plan.At(Installer.ActiveLoader)) == Package.FileHash(loader) &&
+                File.ReadAllLines(plan.At(Config)).Contains("stream_dir=mods/stream/GameDevice") &&
+                Package.FileHash(plan.At(Profile)) == ScreenMesh.ExpandedHash, "Automatic loader setup failed");
+        }
+
         static void ScreenInputs(string donor)
         {
             var stock = File.ReadAllBytes(donor);
@@ -357,6 +497,20 @@ namespace GameDeviceSetup
                     Run("locked ASI restores files and legacy folders", () => LockedPlugin(null, null));
                     Run("standard mode preserves disabled and custom VFS", StandardConfig);
                     Run("bad donors, VFS settings and conflicting screen", InvalidScreens);
+                    Run("portable VODKA and LMB game folder settings", GameHints);
+                    Run("unsupported automatic fallback and explicit rejection", UnsupportedGame);
+                    string game = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_GAME");
+                    string loader = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_VFS");
+                    if (String.IsNullOrWhiteSpace(game))
+                        Console.WriteLine("SKIP optional game source (set GAME_DEVICE_TEST_GAME)");
+                    else
+                    {
+                        game = Path.GetFullPath(game);
+                        Run("verified game source, both launchers, manual selection and opt-out", () => GameSource(game));
+                        Run("game path changes after review and reuse without game", () => ReviewGameSource(game));
+                        if (!String.IsNullOrWhiteSpace(loader))
+                            Run("automatic scoped loader activation and opt-out", () => AutoLoader(game, loader));
+                    }
                     string donor = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_SCREEN");
                     if (String.IsNullOrWhiteSpace(donor))
                         Console.WriteLine("SKIP optional full model (set GAME_DEVICE_TEST_SCREEN)");
@@ -365,7 +519,6 @@ namespace GameDeviceSetup
                         Run("stock, decoded, expanded and corrupted screen", () => ScreenInputs(donor));
                         Run("full VODKA, scoped VFS and duplicate profile", () => FullModel(donor, true));
                         Run("full LMB, default VFS and duplicate profile", () => FullModel(donor, false));
-                        string loader = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_VFS");
                         if (String.IsNullOrWhiteSpace(loader))
                         {
                             loader = null;

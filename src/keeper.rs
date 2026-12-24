@@ -157,6 +157,8 @@ pub struct Now {
     pub day: i64,
     /// Since 1970, UTC.
     pub seconds: i64,
+    /// Since Sunday, 0:00.
+    pub week: i64,
 }
 
 #[repr(C)]
@@ -190,6 +192,7 @@ pub fn now() -> Now {
         stamp: format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", t.year + 1900, t.mon + 1, t.mday, t.hour, t.min, t.sec),
         day: (secs + t.gmtoff).div_euclid(86_400),
         seconds: secs,
+        week: ((i64::from(t.wday) * 24 + i64::from(t.hour)) * 60 + i64::from(t.min)) * 60 + i64::from(t.sec),
     }
 }
 

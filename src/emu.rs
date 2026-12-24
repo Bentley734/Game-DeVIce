@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use pengvin_mod::audio::Audio;
 
-use crate::pk::game::Memory;
+use crate::pk::game::{Memory, WEEK};
+use crate::{app, brought, keeper};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -39,6 +40,9 @@ unsafe extern "C" {
     fn digamma_gb_clock() -> c_int;
     fn digamma_gb_clock_read(since: *mut i64, halted: *mut i64);
     fn digamma_gb_clock_set(since: i64, halted: i64);
+    fn digamma_gba_clock() -> c_int;
+    fn digamma_gba_clock_ahead() -> i64;
+    fn digamma_gba_clock_set(ahead: i64);
 }
 
 // Core key bits (emulation.h / digamma_controls.h). X/L2/R2/L3 are the "phone pad" inputs the
@@ -164,13 +168,51 @@ struct Loaded {
 }
 
 /// A cartridge's clock, which goes on in real time: when its count was 0 (Unix seconds), and the count at
-/// which the game has stopped it, or -1.
-type Clock = (i64, i64);
+/// which the game has stopped it, or -1. The one of a Game Boy Advance cartridge counts from 1970, like the computer's.
+pub type Clock = (i64, i64);
+
+/// Does the loaded cartridge have a clock?
+fn has_clock(system: System) -> bool {
+    // SAFETY: emulator thread only.
+    unsafe {
+        match system {
+            System::Gb => digamma_gb_clock() != 0,
+            System::Gba => digamma_gba_clock() != 0,
+            _ => false,
+        }
+    }
+}
+
+fn clock(system: System) -> Clock {
+    let mut now = (0, -1);
+    // SAFETY: emulator thread only.
+    unsafe {
+        match system {
+            System::Gba => now.0 = -digamma_gba_clock_ahead(),
+            _ => digamma_gb_clock_read(&mut now.0, &mut now.1),
+        }
+    }
+    now
+}
+
+fn set_clock(system: System, (since, halted): Clock) {
+    // SAFETY: emulator thread only.
+    unsafe {
+        match system {
+            System::Gba => digamma_gba_clock_set(-since),
+            _ => digamma_gb_clock_set(since, halted),
+        }
+    }
+}
 
 fn read_clock(file: &Path) -> Option<Clock> {
     let text = std::fs::read_to_string(file).ok()?;
     let mut n = text.split_whitespace().map(str::parse::<i64>);
     Some((n.next()?.ok()?, n.next()?.ok()?))
+}
+
+fn write_clock(file: &Path, (since, halted): Clock) -> std::io::Result<()> {
+    std::fs::write(file, format!("{since} {halted}\n"))
 }
 
 /// The one loaded cartridge. Only the emulator thread may hold one.
@@ -229,6 +271,9 @@ impl Machine {
             }
         }
         let bytes = std::fs::read(&rom).map_err(|e| format!("can't read the cartridge: {e}"))?;
+        let clock_file = save.with_extension("clock");
+        // If that fails, the core says what is wrong with the save.
+        let _ = self.bring_in(name, system, [save.as_path(), &state, &clock_file]);
         let (r, s) = (cpath(&rom)?, cpath(&save)?);
         // SAFETY: emulator thread only; both strings are NUL terminated.
         let status = unsafe { digamma_load(system as c_int, r.as_ptr(), s.as_ptr()) };
@@ -241,31 +286,67 @@ impl Machine {
         if resume {
             let _ = self.load_state();
         }
-        // SAFETY: emulator thread only.
-        if system == System::Gb && unsafe { digamma_gb_clock() } != 0 {
-            let file = self.data.join("saves").join(format!("{name}.clock"));
-            let kept = read_clock(&file);
-            if let Some((since, halted)) = kept {
-                // SAFETY: as above.
-                unsafe { digamma_gb_clock_set(since, halted) };
+        if has_clock(system) {
+            let kept = read_clock(&clock_file);
+            if let Some(kept) = kept {
+                set_clock(system, kept);
             }
             if let Some(l) = &mut self.loaded {
-                l.clock = Some((file, kept.unwrap_or_default()));
+                l.clock = Some((clock_file, kept.unwrap_or_default()));
             }
         }
         self.next = Instant::now();
         Ok(())
     }
 
-    /// Writes down how the cartridge's clock goes if the game has set it.
+    /// Gives a save from elsewhere the core's form (`brought`). The file as it came stays in `backups`; so does the state of the
+    /// game that was here before, which would take the place of this one.
+    fn bring_in(&self, name: &str, system: System, [save, state, clock_file]: [&Path; 3]) -> std::io::Result<()> {
+        let Ok(came) = std::fs::read(save) else { return Ok(()) };
+        let Some((fits, clock)) = brought::fit(system, &came, keeper::now().seconds) else { return Ok(()) };
+        let (dir, stem) = (self.data.join("backups"), app::pretty(name));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(format!("{stem} as it came.sav")), &came)?;
+        if state.is_file() {
+            std::fs::rename(state, dir.join(format!("{stem} as it was.state")))?;
+        }
+        if let Some(clock) = clock {
+            write_clock(clock_file, clock)?;
+        }
+        std::fs::write(save, fits)
+    }
+
+    /// Writes down how the cartridge's clock goes if it has been set.
     fn keep_clock(&mut self) {
-        let Some((file, kept)) = self.loaded.as_mut().and_then(|l| l.clock.as_mut()) else { return };
-        let mut now = (0, 0);
-        // SAFETY: emulator thread only.
-        unsafe { digamma_gb_clock_read(&mut now.0, &mut now.1) };
-        if now != *kept && std::fs::write(file, format!("{} {}\n", now.0, now.1)).is_ok() {
+        let Some(l) = &mut self.loaded else { return };
+        let Some((file, kept)) = &mut l.clock else { return };
+        let now = clock(l.system);
+        if now != *kept && write_clock(file, now).is_ok() {
             *kept = now;
         }
+    }
+
+    /// Is this cartridge in (its `pk::rom::hash`)?
+    pub fn is(&self, hash: u64) -> bool {
+        self.loaded.as_ref().is_some_and(|l| l.tag[12..] == hash.to_le_bytes())
+    }
+
+    /// What the cartridge's clock has counted at `now` (Unix seconds). None = it has none.
+    pub fn clock(&self, now: i64) -> Option<i64> {
+        let l = self.loaded.as_ref().filter(|l| l.clock.is_some())?;
+        let (since, halted) = clock(l.system);
+        let count = if halted >= 0 { halted } else { (now - since).max(0) };
+        // The one on a Game Boy cartridge starts over after 512 days.
+        Some(if l.system == System::Gb { count % (512 * WEEK / 7) } else { count })
+    }
+
+    /// Moves the cartridge's clock on by so many seconds, or back, and lets it run from there. It can't go to before its start:
+    /// then it takes the same weekday and time after it.
+    pub fn move_clock(&mut self, by: i64, now: i64) {
+        let (Some(count), Some(l)) = (self.clock(now), &self.loaded) else { return };
+        let to = if count + by < 0 { (count + by).rem_euclid(WEEK) } else { count + by };
+        set_clock(l.system, (now - to, -1));
+        self.keep_clock();
     }
 
     pub fn save_state(&mut self) -> Result<(), String> {
@@ -433,74 +514,126 @@ impl Machine {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// There is only one of each core: one test at a time.
-    static CORES: Mutex<()> = Mutex::new(());
+    pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static CORES: Mutex<()> = Mutex::new(());
+        CORES.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    impl Machine {
+        /// Runs so many frames at once and gives the last picture (RGBA).
+        pub fn frames(&mut self, keys: u16, n: u32) -> Vec<u8> {
+            for _ in 0..n {
+                // SAFETY: one test at a time, cartridge loaded.
+                unsafe { digamma_frame_with_video(keys, 1) };
+            }
+            self.loaded.as_mut().unwrap().ran = true;
+            self.publish();
+            FRAME.lock().unwrap().rgba.clone()
+        }
+    }
+
+    /// A folder for a test's files, empty.
+    pub fn folder(name: &str) -> PathBuf {
+        let data = std::env::temp_dir().join(format!("digamma-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        for d in ["roms", "saves", "states"] {
+            std::fs::create_dir_all(data.join(d)).unwrap();
+        }
+        data
+    }
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        let hex = hex.replace(char::is_whitespace, "");
+        (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect()
+    }
+
+    /// A Game Boy cartridge that reads its clock into C000 (seconds, minutes, hours, days, flags) again and again, and sets
+    /// the hours to what stands at C010.
+    pub fn clock_cartridge() -> Vec<u8> {
+        let mut rom = std::fs::read("tests/demo.gbc").unwrap();
+        (rom[0x147], rom[0x149]) = (0x10, 3);
+        rom[0x14D] = rom[0x134..0x14D].iter().fold(0u8, |n, b| n.wrapping_sub(*b).wrapping_sub(1));
+        let code = bytes(
+            "3E0A EA0000 AF EA10C0 AF EA0060 3C EA0060 2100C0 0608 78 EA0040 FA00A0 22 04 78 FE0D 20F2 FA10C0 B7 28DF 47 3E0A EA0040 78 EA00A0 AF EA10C0 18CF",
+        );
+        rom[0x150..0x150 + code.len()].copy_from_slice(&code);
+        rom
+    }
+
+    /// A Game Boy Advance cartridge that calls itself Pokémon Emerald, so it has a clock. It reads the chip again and again and
+    /// shows the seven bytes (`shown`). Its source is `tests/gba-clock.s`.
+    pub fn advance_cartridge() -> Vec<u8> {
+        let mut rom = vec![0; 0x400];
+        rom[..4].copy_from_slice(&bytes("7E0000EA"));
+        rom[0xa0..0xb3].copy_from_slice(b"CLOCK TEST\0\0BPEE01\x96");
+        let code = bytes(
+            "0103A0E3 011BA0E3 031081E3 B010C0E1 0243A0E3 0100A0E3 B80CC4E1 B40CC4E1 0700A0E3 B60CC4E1 0100A0E3 B40CC4E1 0500A0E3 B40CC4E1
+             6510A0E3 0820A0E3 A133A0E1 013003E2 8330A0E1 043083E3 B43CC4E1 B43CC4E1 B43CC4E1 013083E3 B43CC4E1 8110A0E1 012052E2 F3FFFF1A
+             0500A0E3 B60CC4E1 0654A0E3 0760A0E3 0010A0E3 0820A0E3 0430A0E3 B43CC4E1 B43CC4E1 B43CC4E1 0530A0E3 B43CC4E1 B43CD4E1 A330A0E1
+             013003E2 A110A0E1 831381E1 012052E2 F2FFFF1A B210C5E0 016056E2 EDFFFF1A 0100A0E3 B40CC4E1 B40CC4E1 CEFFFFEA",
+        );
+        rom[0x200..0x200 + code.len()].copy_from_slice(&code);
+        rom
+    }
+
+    /// What `advance_cartridge` shows: year, month, day, weekday, hour, minute, second.
+    pub fn shown(picture: &[u8]) -> [i64; 7] {
+        std::array::from_fn(|i| {
+            let (red, green) = (i64::from(picture[4 * i]) >> 3, i64::from(picture[4 * i + 1]) >> 3);
+            let byte = green << 5 | red;
+            // In the hours the top bit tells the afternoon.
+            let byte = if i == 4 { byte & 0x3f } else { byte };
+            (byte >> 4) * 10 + (byte & 15)
+        })
+    }
 
     /// Digamma's own demo cartridge (tests/make_demo_rom.py): pictures, input, save states.
     #[test]
     fn demo_cartridge_runs_reacts_and_restores() {
-        let data = std::env::temp_dir().join(format!("digamma-test-{}", std::process::id()));
-        std::fs::create_dir_all(data.join("roms")).unwrap();
+        let data = folder("test");
         std::fs::copy("tests/demo.gbc", data.join("roms/demo.gbc")).unwrap();
-        // Not `Machine::new`: there is no audio host here.
-        let _one = CORES.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = alone();
         let mut m = Machine::silent(data.clone());
         m.load("demo.gbc", false).unwrap();
-        let step = |m: &mut Machine, keys: u16| {
-            for _ in 0..30 {
-                // SAFETY: one test at a time, cartridge loaded.
-                unsafe { digamma_frame_with_video(keys, 1) };
-            }
-            m.publish();
-            FRAME.lock().unwrap().rgba.clone()
-        };
-        let idle = step(&mut m, 0);
+        let idle = m.frames(0, 30);
         assert_eq!(idle.len(), 160 * 144 * 4);
         assert!(idle.chunks(4).any(|p| p != &idle[..4]), "picture is not blank");
         m.save_state().unwrap();
-        let pressed = step(&mut m, A);
+        let pressed = m.frames(A, 30);
         assert_ne!(idle, pressed, "A scrolls the background");
         m.load_state().unwrap();
-        assert_eq!(step(&mut m, 0), idle, "the state restores the picture");
+        assert_eq!(m.frames(0, 30), idle, "the state restores the picture");
         m.unload();
         std::fs::remove_dir_all(data).unwrap();
     }
 
-    /// A cartridge that reads its clock into C000 (seconds, minutes, hours, days, flags) again and again, and sets the
-    /// hours to what stands at C010.
+    fn now() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
+    /// The first five bytes of the work RAM, where `clock_cartridge` puts what it reads.
+    fn reading(m: &mut Machine) -> Vec<u8> {
+        m.frames(0, 30);
+        m.memory().unwrap().wram[..5].to_vec()
+    }
+
+    const DAY: i64 = 86400;
+
     #[test]
     fn the_cartridge_clock_keeps_real_time() {
-        const DAY: i64 = 86400;
-        let data = std::env::temp_dir().join(format!("digamma-clock-{}", std::process::id()));
-        for d in ["roms", "saves"] {
-            std::fs::create_dir_all(data.join(d)).unwrap();
-        }
-        let mut rom = std::fs::read("tests/demo.gbc").unwrap();
-        (rom[0x147], rom[0x149]) = (0x10, 3);
-        rom[0x14D] = rom[0x134..0x14D].iter().fold(0u8, |n, b| n.wrapping_sub(*b).wrapping_sub(1));
-        let code = "3E0A EA0000 AF EA10C0 AF EA0060 3C EA0060 2100C0 0608 78 EA0040 FA00A0 22 04 78 FE0D 20F2 FA10C0 B7 28DF 47 3E0A EA0040 78 EA00A0 AF EA10C0 18CF".replace(' ', "");
-        for i in 0..code.len() / 2 {
-            rom[0x150 + i] = u8::from_str_radix(&code[2 * i..2 * i + 2], 16).unwrap();
-        }
-        std::fs::write(data.join("roms/clock.gbc"), rom).unwrap();
+        let data = folder("clock");
+        std::fs::write(data.join("roms/clock.gbc"), clock_cartridge()).unwrap();
         let file = data.join("saves/clock.gbc.clock");
-        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-        let run = |m: &mut Machine| {
-            for _ in 0..30 {
-                // SAFETY: one test at a time, cartridge loaded.
-                unsafe { digamma_frame_with_video(0, 1) };
-            }
-            m.memory().unwrap().wram[..5].to_vec()
-        };
-        let _one = CORES.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = alone();
         let mut m = Machine::silent(data.clone());
         for (days, low, flags) in [(1, 1, 0), (300, 44, 1), (600, 88, 0x80)] {
             std::fs::write(&file, format!("{} -1", now() - days * DAY - 2 * 3600 - 3 * 60 - 4)).unwrap();
             m.load("clock.gbc", false).unwrap();
-            let r = run(&mut m);
+            let r = reading(&mut m);
             assert!((4..9).contains(&r[0]) && r[1..] == [3, 2, low, flags], "{days}: {r:?}");
         }
         // The game sets the hours; the clock goes on from there, also when the Game Boy was off.
@@ -508,17 +641,169 @@ mod tests {
         let mut to = was.clone();
         to.wram[0x10] = 10;
         assert!(m.change(&was, &to));
-        run(&mut m);
-        assert_eq!(run(&mut m)[2], 10);
+        reading(&mut m);
+        assert_eq!(reading(&mut m)[2], 10);
         m.unload();
         let kept = read_clock(&file).unwrap();
         assert!(((now() - kept.0) - (600 * DAY + 10 * 3600 + 3 * 60)).abs() < 12 && kept.1 == -1, "{kept:?}");
         // Without a note of it, it starts at nothing.
         std::fs::remove_file(&file).unwrap();
         m.load("clock.gbc", false).unwrap();
-        assert_eq!(run(&mut m)[1..], [0, 0, 0, 0]);
+        assert_eq!(reading(&mut m)[1..], [0, 0, 0, 0]);
         m.unload();
         assert!((now() - read_clock(&file).unwrap().0).abs() < 5);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_cartridge_clock_can_be_moved() {
+        let data = folder("moved");
+        std::fs::write(data.join("roms/clock.gbc"), clock_cartridge()).unwrap();
+        std::fs::copy("tests/demo.gbc", data.join("roms/demo.gbc")).unwrap();
+        let file = data.join("saves/clock.gbc.clock");
+        let _one = alone();
+        let mut m = Machine::silent(data.clone());
+        // How long it has run or where it was stopped (days, hours), by how much it is moved (hours), and where it is then.
+        for (days, hours, stopped, by, want) in [
+            (3, 5, false, 30, (4, 11, 0)),
+            (3, 5, true, -30, (1, 23, 0)),
+            // Not to before its start: the same weekday and time after it.
+            (0, 5, false, -8, (6, 21, 0)),
+            // After 512 days it has started over, and that it did is forgotten.
+            (600, 1, false, 24, (89, 1, 0)),
+            (300, 0, false, -24, (299 - 256, 0, 1)),
+        ] {
+            let count = days * DAY + hours * 3600 + 60;
+            std::fs::write(&file, if stopped { format!("{} {count}", now() - 9 * DAY) } else { format!("{} -1", now() - count) }).unwrap();
+            m.load("clock.gbc", false).unwrap();
+            let was = m.clock(now()).unwrap();
+            assert!((was - count % (512 * DAY)).abs() < 5, "{was} {count}");
+            m.move_clock(by * 3600, now());
+            let r = reading(&mut m);
+            assert_eq!((i64::from(r[3]), i64::from(r[2]), r[4]), want, "{days} {hours} {by}: {r:?}");
+            m.unload();
+            let kept = read_clock(&file).unwrap();
+            assert!(kept.1 == -1 && (now() - kept.0 - m_count(&r)).abs() < 5, "it runs from there: {kept:?} {r:?}");
+        }
+        // A cartridge without a clock has none, and nothing happens to it.
+        m.load("demo.gbc", false).unwrap();
+        m.move_clock(3600, now());
+        assert!(m.clock(now()).is_none());
+        m.unload();
+        assert!(!data.join("saves/demo.gbc.clock").exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// The count that a reading of the clock tells.
+    fn m_count(r: &[u8]) -> i64 {
+        let [s, m, h, low, flags] = [r[0], r[1], r[2], r[3], r[4]].map(i64::from);
+        ((((flags & 1) << 8 | low) * 24 + h) * 60 + m) * 60 + s
+    }
+
+    #[test]
+    fn the_clock_of_a_game_boy_advance_cartridge_can_be_moved() {
+        let data = folder("advance");
+        std::fs::write(data.join("roms/clock.gba"), advance_cartridge()).unwrap();
+        let _one = alone();
+        let mut m = Machine::silent(data.clone());
+        // It shows the computer's own date and time.
+        let show = |m: &mut Machine| {
+            let seen = shown(&m.frames(0, 10));
+            let mut it = crate::keeper::now().stamp;
+            it.replace_range(..2, "");
+            (seen, it.split(['-', ' ', '.']).map(|n| n.parse::<i64>().unwrap()).collect::<Vec<_>>())
+        };
+        m.load("clock.gba", false).unwrap();
+        let count = m.clock(now()).unwrap();
+        assert!((count - now()).abs() < 2, "{count}");
+        let (seen, real) = show(&mut m);
+        assert!([0, 1, 2, 4].map(|i| seen[i]) == real[..4] && (seen[5] - real[4]).abs() <= 1, "{seen:?} {real:?}");
+        // Moved on by two hours and a half; it stays so.
+        m.move_clock(9000, now());
+        m.unload();
+        m.load("clock.gba", false).unwrap();
+        assert!((m.clock(now()).unwrap() - now() - 9000).abs() < 2);
+        let (seen, real) = show(&mut m);
+        let minutes = |h: i64, m: i64| h * 60 + m;
+        let ahead = (minutes(seen[4], seen[5]) - minutes(real[3], real[4])).rem_euclid(24 * 60);
+        assert!((149..=151).contains(&ahead), "{seen:?} {real:?}");
+        m.unload();
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// A save from a real cartridge or another emulator can say how far that one's clock was off.
+    #[test]
+    fn a_save_can_bring_its_own_clock_along() {
+        let data = folder("brought");
+        std::fs::write(data.join("roms/clock.gba"), advance_cartridge()).unwrap();
+        // A quarter of an hour ago it was the 6th of May 2005, 7:08:09 there.
+        let mut save = vec![0xff; 0x20000];
+        save.extend([5, 5, 6, 5, 7, 8, 9, 0x40]);
+        save.extend((now() - 900).to_le_bytes());
+        std::fs::write(data.join("saves/clock.gba.sav"), save).unwrap();
+        let _one = alone();
+        let mut m = Machine::silent(data.clone());
+        let show = |m: &mut Machine| shown(&m.frames(0, 10));
+        for (resume, what) in [(false, "from the save"), (true, "from the state and the note of it")] {
+            m.load("clock.gba", resume).unwrap();
+            let before = m.clock(now()).unwrap() - now();
+            assert!(before < -20 * 365 * DAY, "{what}: {before}");
+            let seen = show(&mut m);
+            assert!(seen[..5] == [5, 5, 6, 5, 7] && seen[5] == 23, "{what}: {seen:?}");
+            m.save_state().unwrap();
+            m.unload();
+        }
+        // Set to the computer's: whatever the save still says.
+        for resume in [true, false] {
+            m.load("clock.gba", resume).unwrap();
+            m.move_clock(now() - m.clock(now()).unwrap(), now());
+            m.unload();
+            m.load("clock.gba", resume).unwrap();
+            assert!((m.clock(now()).unwrap() - now()).abs() < 2);
+            let (seen, real) = (show(&mut m), crate::keeper::now().stamp);
+            assert_eq!(format!("20{:02}-{:02}-{:02} {:02}", seen[0], seen[1], seen[2], seen[4]), real[..13]);
+            m.unload();
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_save_from_another_emulator_fits() {
+        let data = folder("elsewhere");
+        std::fs::write(data.join("roms/clock.gbc"), clock_cartridge()).unwrap();
+        std::fs::write(data.join("roms/clock.gba"), advance_cartridge()).unwrap();
+        let _one = alone();
+        let mut m = Machine::silent(data.clone());
+        // Played here already, then another game is copied over it: 3 days, 4 hours and 5 minutes on its clock, an hour ago.
+        m.load("clock.gbc", false).unwrap();
+        m.frames(0, 5);
+        m.save_state().unwrap();
+        m.unload();
+        let mut came = vec![0x33; 0x8000];
+        for n in [0, 5, 4, 3, 0, 0, 0, 0, 0, 0, now() as u32 - 3600, 0] {
+            came.extend(n.to_le_bytes());
+        }
+        let file = data.join("saves/clock.gbc.sav");
+        std::fs::write(&file, &came).unwrap();
+        m.load("clock.gbc", true).unwrap();
+        assert!(!m.has_run() && m.memory().unwrap().sram == [0x33; 0x8000], "the game that came, not the one before");
+        assert_eq!(reading(&mut m)[1..], [5, 5, 3, 0]);
+        m.save_state().unwrap();
+        m.unload();
+        assert_eq!(std::fs::read(&file).unwrap().len(), 0x8000);
+        assert!(std::fs::read(data.join("backups/clock as it came.sav")).unwrap() == came);
+        assert!(data.join("backups/clock as it was.state").is_file());
+        // From then on it is like any other.
+        m.load("clock.gbc", true).unwrap();
+        assert!(m.has_run() && reading(&mut m)[1..] == [5, 5, 3, 0]);
+        m.unload();
+        // A Game Boy Advance one without anything behind it.
+        std::fs::write(data.join("saves/clock.gba.sav"), vec![0x44; 0x20000]).unwrap();
+        m.load("clock.gba", true).unwrap();
+        assert!((m.clock(now()).unwrap() - now()).abs() < 2);
+        m.frames(0, 5);
+        m.unload();
+        assert!(std::fs::read(data.join("saves/clock.gba.sav")).unwrap()[..0x20000] == [0x44; 0x20000]);
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -532,12 +817,8 @@ mod tests {
         m.load(&env("DG_ROM"), true).unwrap();
         for part in env("DG_KEYS").split_whitespace() {
             let (keys, frames) = part.split_once('*').unwrap();
-            for _ in 0..frames.parse::<u32>().unwrap() {
-                // SAFETY: single test thread, cartridge loaded.
-                unsafe { digamma_frame_with_video(keys.parse().unwrap(), 1) };
-            }
+            m.frames(keys.parse().unwrap(), frames.parse().unwrap());
         }
-        m.publish();
         std::fs::write(env("DG_OUT"), &FRAME.lock().unwrap().rgba).unwrap();
         if let Some(mem) = m.memory() {
             std::fs::write(env("DG_OUT") + ".wram", mem.wram).unwrap();
@@ -559,10 +840,7 @@ mod tests {
         for part in env("DG_KEYS").split_whitespace() {
             let (keys, frames) = part.split_once('*').unwrap();
             for _ in 0..frames.parse::<u32>().unwrap() {
-                // SAFETY: single test thread, cartridge loaded.
-                unsafe { digamma_frame_with_video(keys.parse().unwrap(), 1) };
-                m.publish();
-                out.extend_from_slice(&FRAME.lock().unwrap().rgba);
+                out.extend(m.frames(keys.parse().unwrap(), 1));
             }
         }
         std::fs::write(env("DG_OUT"), out).unwrap();

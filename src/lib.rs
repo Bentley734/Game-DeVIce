@@ -11,6 +11,9 @@
 //! It has the buttons of the console whose cartridge is in (`body::Pad`): X and Y, and L and R on the back, only
 //! where that had them.
 //!
+//! The settings are in PengVIn's list of mods. Each console has a page of its own there (`page`), whose settings count only for
+//! its cartridges (`consoles`). The clocks in cartridges go on in real time, and "Set RTC" sets them (`clock`).
+//!
 //! For Pokémon Polished Crystal (`pk`) there are two more: Bill's PC, a save editor on the phone (`bill`,
 //! `pc`), and the Pokémon Center at every ATM (`atm`, `atms`, `center`). Both change the game through `keeper`.
 //!
@@ -24,7 +27,10 @@ mod atm;
 mod atms;
 mod bill;
 mod body;
+mod brought;
 mod center;
+mod clock;
+mod consoles;
 mod cover;
 mod emu;
 mod filter;
@@ -38,6 +44,7 @@ mod icon;
 mod keeper;
 mod keys;
 mod model;
+mod page;
 mod pc;
 mod phoneswap;
 mod pk;
@@ -60,6 +67,7 @@ use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
 use app::{App, Screen};
 use body::Pad;
+use consoles::{Console, Kind, SETTINGS, Values};
 
 // Title 1.0.2.1 natives (hashes from VISE's catalog).
 const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
@@ -90,18 +98,25 @@ struct Shared {
     keys: AtomicU16,
     /// Which buttons the handheld has (place in `Pad::ALL`): those of the console whose cartridge is in.
     pad: AtomicUsize,
+    /// The settings, and those of the console whose cartridge is in, ready to use (`apply`).
+    values: Mutex<Values>,
     shell: AtomicU32,
     filter: AtomicU32,
     /// The screen's brightness (f32 bits), 1 = as it should be.
     bright: AtomicU32,
     volume: AtomicU32,
-    /// How close the view is (f32 bits), and the setting for how it opens (`OPENS`).
-    zoom: AtomicU32,
+    /// The zoom it opens with (0 = the last one used), and which buttons put it away (`keys::AWAY`).
     opens: AtomicU32,
+    away: AtomicU32,
+    /// A console's page in the settings, how far the mouse was moved for it, and "Set RTC" in the main ones: wanted for all
+    /// cartridges.
+    page: Mutex<page::Page>,
+    moved: AtomicU32,
+    set_clocks: AtomicBool,
+    /// How close the view is (f32 bits).
+    zoom: AtomicU32,
     /// Buttons for zoom and the handheld's menu; players can rebind them.
     chords: OnceLock<[ActionId; 2]>,
-    /// Which buttons put the handheld away (`keys::AWAY`).
-    away: AtomicU32,
     /// The handheld is out in the pause menu, i.e. drawn flat over it.
     flat: AtomicBool,
     /// The app on the phone; None when this PengVIn has none.
@@ -121,11 +136,13 @@ struct Shared {
 /// `Shared::chords`.
 const ZOOM_STEP: usize = 0;
 const OPEN_MENU: usize = 1;
-/// The setting for the zoom the handheld opens with: a step (`zoom::NAMES`), or first of all the last one used.
-const LAST_USED: &str = "The last one used";
-const OPENS: u32 = 3;
-/// Where the last zoom is kept between sessions.
+/// Where the last zoom is kept between sessions, and the consoles' own settings.
 const ZOOM_FILE: &str = "zoom";
+const CONSOLES_FILE: &str = "consoles";
+/// "Set RTC" in the main settings.
+const SET_RTC_ABOUT: &str = "Sets the clocks in all your cartridges to the real weekday and time, for games like Pokemon Crystal that have day and night. They keep running, also while the game is off.";
+/// Everything of the game's controls.
+const ALL: u32 = inp::BLOCK_KEYBOARD | inp::BLOCK_ALL_PAD | inp::BLOCK_MOUSE;
 
 impl Shared {
     /// Are the buttons (or key) of one of `chords` down, in whatever order they were pressed?
@@ -141,6 +158,78 @@ impl Shared {
 
     fn app(&self) -> MutexGuard<'_, App> {
         self.app.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn values(&self) -> MutexGuard<'_, Values> {
+        self.values.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn page(&self) -> MutexGuard<'_, page::Page> {
+        self.page.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Puts the settings to work that count with the cartridge that is in.
+    fn apply(&self) {
+        let now: [f64; consoles::COUNT] = {
+            let v = self.values();
+            std::array::from_fn(|i| v.now(i))
+        };
+        for (place, i) in [(&self.shell, consoles::SHELL), (&self.filter, consoles::FILTER), (&self.opens, consoles::OPENS), (&self.away, consoles::AWAY)] {
+            place.store(now[i] as u32, Ordering::Relaxed);
+        }
+        self.bright.store((now[consoles::BRIGHT] as f32).to_bits(), Ordering::Relaxed);
+        let volume = now[consoles::VOLUME] as f32;
+        if self.volume.swap(volume.to_bits(), Ordering::Relaxed) != volume.to_bits() {
+            emu::set_volume(volume);
+        }
+    }
+
+    /// The settings' turn on the emulator thread, which has the cartridges: a console's page gets what is pressed, and the clocks
+    /// are set. The handheld is away.
+    fn settings(&self, keeper: &mut keeper::Keeper, machine: &mut emu::Machine, raw: Option<&keys::Raw>) {
+        let data = || self.app().data.clone();
+        if self.set_clocks.swap(false, Ordering::Relaxed) {
+            let found = clock::go(keeper, machine, &data(), None, true);
+            self.note(&found);
+            self.page().tell(found, self.paused());
+        }
+        let moved = self.moved.swap(0, Ordering::Relaxed);
+        let mut page = self.page();
+        if !page.is_open() {
+            if let Some(raw) = raw {
+                page.used(raw);
+            }
+            return;
+        }
+        let ask = page.turn(raw, keys::pointer(&self.host), moved, self.paused(), &mut self.values());
+        let (open, pointer) = (page.is_open(), page.pointer());
+        drop(page);
+        if let Some(shows) = pointer {
+            self.host.input().set_cursor_visible(shows);
+        }
+        self.apply();
+        if !open {
+            self.values().keep();
+        }
+        let (console, set) = match ask {
+            None => return,
+            Some(page::Ask::Look(c)) => (c, false),
+            Some(page::Ask::Set(c)) => (c, true),
+        };
+        let found = clock::go(keeper, machine, &data(), Some(console), set);
+        if set {
+            self.note(&found);
+        }
+        self.page().found(console, found);
+    }
+
+    /// Writes down what time it is now in the games whose clocks were set.
+    fn note(&self, found: &[clock::Found]) {
+        let real = keeper::now().week;
+        for f in found {
+            let said = f.time.as_ref().map_or_else(Clone::clone, |t| format!("now {}", t.words(real)));
+            self.host.log(LogLevel::Info, &format!("clock of {}: {said}", f.name));
+        }
     }
 
     fn hand(&self) -> Option<&hand::Hand> {
@@ -181,8 +270,10 @@ impl Shared {
 
 fn emulate(shared: &Shared, mut machine: emu::Machine) {
     let mut was_out = false;
+    let mut console = None;
     let mut prev = 0u16;
     let mut menu_was = false;
+    let mut again = keys::Again::default();
     // Buttons held across a screen change stay ignored until released.
     let mut swallow = 0u16;
     let mut glass = glass::Glass::default();
@@ -195,7 +286,7 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
     while !shared.quit.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(4));
         let input = shared.host.input();
-        let raw = keys::read(&input);
+        let raw = keys::read(&shared.host);
         let focused = input.window_focused();
         // Before the handheld comes out: what was changed on the phone is stored first.
         if !was_out {
@@ -203,7 +294,9 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
                 desk.tick(&mut keeper, &mut machine, &shared.map);
             }
             counter.tick(&mut keeper, &mut machine, &raw, focused, f32::from_bits(shared.volume.load(Ordering::Relaxed)));
+            shared.settings(&mut keeper, &mut machine, Some(&raw).filter(|_| focused));
         }
+        let paged = shared.page().is_open();
         let mut app = shared.app();
         if app.out && !was_out {
             counter.close();
@@ -214,6 +307,11 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
         was_out = app.out;
         let pad = Pad::of(app.system);
         shared.pad.store(pad as usize, Ordering::Relaxed);
+        if app.console != console {
+            console = app.console;
+            shared.values().console = console;
+            shared.apply();
+        }
         shared.lit.store(app.out, Ordering::Relaxed);
         if app.out && focused && raw.away(shared.away.load(Ordering::Relaxed)) {
             if closing.get_or_insert_with(Instant::now).elapsed() >= CLOSE_HOLD {
@@ -223,7 +321,7 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
             closing = None;
         }
         let block = match counter.block(&raw) {
-            _ if app.out => inp::BLOCK_KEYBOARD | inp::BLOCK_ALL_PAD | inp::BLOCK_MOUSE,
+            _ if app.out || paged => ALL,
             0 if raw.anything() => shared.block.load(Ordering::Relaxed),
             b => b,
         };
@@ -268,9 +366,12 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
             }
         }
         menu_was = menu;
+        // Held down, the D-pad goes on through the cartridges.
+        let runs = if app.screen == Screen::Library { bits & (emu::UP | emu::DOWN) } else { 0 };
+        let pressed = bits & !prev | again.press(runs & prev, Instant::now());
         for i in 0..8 {
             let bit = 1 << i;
-            if bits & bit != 0 && prev & bit == 0 && app.screen == before {
+            if pressed & bit != 0 && app.screen == before {
                 app.press(&mut machine, bit);
             }
         }
@@ -323,6 +424,9 @@ struct Digamma {
     swap: Mutex<(phoneswap::Swap, Option<Instant>)>,
     closer: Mutex<Closer>,
     grip: Mutex<grip::Grip>,
+    /// The settings' rows in PengVIn's list, and its buttons: "Set RTC" and one for each console.
+    rows: OnceLock<[Option<ConfigId>; consoles::COUNT]>,
+    buttons: OnceLock<Vec<(ConfigId, Option<Console>)>>,
     /// The shell colour the body textures show now; None = they are the phone's own.
     dressed: Mutex<Option<u32>>,
 }
@@ -462,8 +566,7 @@ impl Digamma {
                 now = zoom::STEPS[step.min(zoom::STEPS.len() - 1)];
             }
         }
-        let input = s.host.input();
-        let raw = (out && input.window_focused()).then(|| keys::read(&input));
+        let raw = (out && s.host.input().window_focused()).then(|| keys::read(&s.host));
         let step = raw.as_ref().is_some_and(|r| s.chord(ZOOM_STEP, &r.pad));
         if step && !std::mem::replace(&mut g.step, step) {
             now = zoom::next(now);
@@ -493,6 +596,9 @@ impl Digamma {
     }
 
     fn toggle(&self) {
+        if self.shared.page().is_open() {
+            return;
+        }
         let mut a = self.shared.app();
         if a.out {
             a.out = false;
@@ -552,25 +658,31 @@ fn is_out(user: usize) -> bool {
 
 impl NativeMod for Digamma {
     const HAS_OVERLAY: bool = true;
+    const HAS_MOUSE_LISTENER: bool = true;
 
     fn init(host: Host) -> Result<Self, String> {
         let data = std::path::PathBuf::from(host.data_dir());
         let last = std::fs::read_to_string(data.join(ZOOM_FILE)).ok().and_then(|t| t.trim().parse::<f32>().ok());
-        let last = last.filter(|z| z.is_finite()).unwrap_or(zoom::STEPS[OPENS as usize - 1]);
+        let last = last.filter(|z| z.is_finite()).unwrap_or(zoom::STEPS[SETTINGS[consoles::OPENS].first as usize - 1]);
+        let values = Values::read(data.join(CONSOLES_FILE));
         let shared = Arc::new(Shared {
             host,
             app: Mutex::new(App::new(data)),
             quit: AtomicBool::new(false),
             keys: AtomicU16::new(0),
             pad: AtomicUsize::new(0),
+            values: Mutex::new(values),
             shell: AtomicU32::new(0),
             filter: AtomicU32::new(0),
-            bright: AtomicU32::new(1f32.to_bits()),
-            volume: AtomicU32::new(0.8f32.to_bits()),
-            zoom: AtomicU32::new(last.clamp(zoom::MIN, zoom::MAX).to_bits()),
-            opens: AtomicU32::new(OPENS),
-            chords: OnceLock::new(),
+            bright: AtomicU32::new(0),
+            volume: AtomicU32::new(0),
+            opens: AtomicU32::new(0),
             away: AtomicU32::new(0),
+            page: Mutex::default(),
+            moved: AtomicU32::new(0),
+            set_clocks: AtomicBool::new(false),
+            zoom: AtomicU32::new(last.clamp(zoom::MIN, zoom::MAX).to_bits()),
+            chords: OnceLock::new(),
             flat: AtomicBool::new(false),
             hand: OnceLock::new(),
             bill: OnceLock::new(),
@@ -579,6 +691,7 @@ impl NativeMod for Digamma {
             map: atms::Map::default(),
             block: AtomicU32::new(0),
         });
+        shared.apply();
         skin::register(&shared.host);
         let tell = Arc::downgrade(&shared);
         let changed = move |out| {
@@ -603,6 +716,8 @@ impl NativeMod for Digamma {
             swap: Mutex::new((phoneswap::Swap::default(), None)),
             closer: Mutex::new(Closer { zoom: zoom::Zoom::default(), glow: glow::Glow::default(), last: Instant::now(), out: false, held: (false, Instant::now()), step: false }),
             grip: Mutex::new(grip::Grip::default()),
+            rows: OnceLock::new(),
+            buttons: OnceLock::new(),
             dressed: Mutex::new(None),
         })
     }
@@ -611,25 +726,31 @@ impl NativeMod for Digamma {
         let user = std::ptr::from_ref(self) as usize;
         let s = &self.shared;
         let cfg = host.config();
-        if let Some(id) = cfg.register_choice("shell", "Shell colour", "The colour of the Game Boy Color's case.", &art::names(), 0, Some(on_shell), user) {
-            s.shell.store(cfg.get_choice(id), Ordering::Relaxed);
+        let _ = self.rows.set(std::array::from_fn(|i| {
+            let set = &SETTINGS[i];
+            let (id, value) = match &set.kind {
+                Kind::Choice(names) => {
+                    let id = cfg.register_choice(set.key, set.label, set.about, names, set.first as u32, Some(on_choice), user)?;
+                    (id, f64::from(cfg.get_choice(id)))
+                }
+                Kind::Slider { from, to, step } => {
+                    let id = cfg.register_float(set.key, set.label, set.about, set.first, *from, *to, *step, Some(on_slider), user)?;
+                    (id, cfg.get_float(id))
+                }
+            };
+            s.values().set_main(i, value);
+            Some(id)
+        }));
+        s.apply();
+        let button = |key: &str, label: &str, about: &str| cfg.register_button(key, label, about, on_button, user);
+        let mut buttons = Vec::new();
+        buttons.extend(button("clocks", page::SET_RTC, SET_RTC_ABOUT).map(|id| (id, None)));
+        for c in Console::ALL {
+            let clock = if c.has_clocks() { ", and Set RTC for their clocks" } else { "" };
+            let about = format!("Opens the settings that only count for {} cartridges{clock}.", c.name());
+            buttons.extend(button(&format!("{c:?}").to_lowercase(), c.name(), &about).map(|id| (id, Some(c))));
         }
-        if let Some(id) = cfg.register_choice("filter", "Display filter", "How the handheld's screen looks.", &filter::NAMES, 0, Some(on_filter), user) {
-            s.filter.store(cfg.get_choice(id), Ordering::Relaxed);
-        }
-        if let Some(id) = cfg.register_float("bright", "Screen brightness", "How brightly the handheld's screen shines.", 1.0, 0.2, 3.0, 0.1, Some(on_bright), user) {
-            s.bright.store((cfg.get_float(id) as f32).to_bits(), Ordering::Relaxed);
-        }
-        if let Some(id) = cfg.register_float("volume", "Volume", "Game sound.", 0.8, 0.0, 1.0, 0.05, Some(on_volume), user) {
-            s.volume.store((cfg.get_float(id) as f32).to_bits(), Ordering::Relaxed);
-        }
-        let opens: Vec<&str> = std::iter::once(LAST_USED).chain(zoom::NAMES).collect();
-        if let Some(id) = cfg.register_choice("opens", "Zoom when it opens", "How close you look at the Game Boy when it comes out. From there the zoom button takes the next step and the right stick zooms smoothly.", &opens, OPENS, Some(on_opens), user) {
-            s.opens.store(cfg.get_choice(id), Ordering::Relaxed);
-        }
-        if let Some(id) = cfg.register_choice("away", "Put away with", "Controller buttons that put the Game Boy Color away. Hold both a moment.", &keys::AWAY, 0, Some(on_away), user) {
-            s.away.store(cfg.get_choice(id), Ordering::Relaxed);
-        }
+        let _ = self.buttons.set(buttons);
         if host
             .actions()
             .action("handheld", "Take out / put away the Game Boy Color")
@@ -668,6 +789,7 @@ impl NativeMod for Digamma {
                 let run = AssertUnwindSafe(|| emulate(&shared, emu::Machine::new(data, audio, volume)));
                 if catch_unwind(run).is_err() {
                     shared.host.log(LogLevel::Error, "the emulator thread stopped unexpectedly");
+                    shared.quit.store(true, Ordering::Relaxed);
                     shared.block.store(0, Ordering::Relaxed);
                     shared.flat.store(false, Ordering::Relaxed);
                     shared.host.input().focus(false);
@@ -700,6 +822,12 @@ impl NativeMod for Digamma {
         }
     }
 
+    /// Only listens: while the game has the pointer, its place doesn't tell whether the mouse is moved.
+    fn on_mouse(&self, _buttons: u8, dx: i32, dy: i32, _wheel: i32) -> bool {
+        self.shared.moved.fetch_add(dx.unsigned_abs().saturating_add(dy.unsigned_abs()), Ordering::Relaxed);
+        false
+    }
+
     fn overlay(&self, surface: &Overlay) {
         self.shared.block_game();
         glow::overlay(surface.width, surface.height);
@@ -707,6 +835,11 @@ impl NativeMod for Digamma {
         if black > 0.0 {
             surface.rect(0.0, 0.0, surface.width, surface.height, [0.0, 0.0, 0.0, black], 0.0);
         }
+        let mut page = self.shared.page();
+        if page.shows() {
+            page.draw(surface, &self.shared.values(), self.shared.paused());
+        }
+        drop(page);
         // In the pause menu there is no phone: the handheld is drawn over it.
         let up = self.shared.flat.load(Ordering::Relaxed);
         let mut lift = self.lift.lock().unwrap_or_else(|e| e.into_inner());
@@ -730,6 +863,7 @@ impl NativeMod for Digamma {
         grip::stop(&self.shared.host);
         self.swap.lock().unwrap_or_else(|e| e.into_inner()).0.restore(&self.shared.host);
         vise::detach();
+        self.shared.values().keep();
         self.shared.quit.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.lock().unwrap().take() {
             let _ = t.join();
@@ -748,29 +882,40 @@ fn with<R>(user: usize, f: impl FnOnce(&Digamma) -> R) -> Option<R> {
 unsafe extern "C" fn on_toggle(user: usize, _id: ActionId) {
     with(user, Digamma::toggle);
 }
-unsafe extern "C" fn on_shell(user: usize, _id: ConfigId, v: u32) {
-    with(user, |m| m.shared.shell.store(v, Ordering::Relaxed));
-}
-unsafe extern "C" fn on_filter(user: usize, _id: ConfigId, v: u32) {
-    with(user, |m| m.shared.filter.store(v, Ordering::Relaxed));
-}
-unsafe extern "C" fn on_bright(user: usize, _id: ConfigId, v: f64) {
-    with(user, |m| m.shared.bright.store((v as f32).to_bits(), Ordering::Relaxed));
-}
-unsafe extern "C" fn on_volume(user: usize, _id: ConfigId, v: f64) {
+/// A main setting was changed in PengVIn's list.
+fn set_main(user: usize, id: ConfigId, v: f64) {
     with(user, |m| {
-        m.shared.volume.store((v as f32).to_bits(), Ordering::Relaxed);
-        emu::set_volume(v as f32);
+        if let Some(i) = m.rows.get().and_then(|r| r.iter().position(|r| *r == Some(id))) {
+            m.shared.values().set_main(i, v);
+            m.shared.apply();
+        }
+    });
+}
+unsafe extern "C" fn on_choice(user: usize, id: ConfigId, v: u32) {
+    set_main(user, id, f64::from(v));
+}
+unsafe extern "C" fn on_slider(user: usize, id: ConfigId, v: f64) {
+    set_main(user, id, v);
+}
+unsafe extern "C" fn on_button(user: usize, id: ConfigId) {
+    with(user, |m| {
+        let s = &m.shared;
+        match m.buttons.get().and_then(|b| b.iter().find(|b| b.0 == id)) {
+            // Nobody would take what is pressed on the page.
+            _ if s.quit.load(Ordering::Relaxed) => {}
+            Some((_, None)) => s.set_clocks.store(true, Ordering::Relaxed),
+            Some((_, Some(console))) => {
+                s.page().open(*console, s.paused());
+                // Not even the rest of this press reaches the menu behind the page.
+                s.block.store(ALL, Ordering::Relaxed);
+                s.block_game();
+            }
+            None => {}
+        }
     });
 }
 unsafe extern "C" fn on_script(user: usize, _thread: usize, frame: u32) -> bool {
     with(user, |m| zoom::watch(&m.shared.host, frame)).unwrap_or(false)
 }
 unsafe extern "C" fn on_chord(_: usize, _: ActionId) {}
-unsafe extern "C" fn on_away(user: usize, _id: ConfigId, v: u32) {
-    with(user, |m| m.shared.away.store(v, Ordering::Relaxed));
-}
-unsafe extern "C" fn on_opens(user: usize, _id: ConfigId, v: u32) {
-    with(user, |m| m.shared.opens.store(v, Ordering::Relaxed));
-}
 declare_mod!(Digamma);

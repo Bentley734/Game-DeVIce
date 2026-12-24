@@ -16,6 +16,10 @@ const DATA: u16 = 0xd478;
 const DATA_SIZE: usize = 0xb7b;
 const PLAYER_ID: u16 = 0xd478;
 const PLAYER_NAME: u16 = 0xd47b;
+/// What the game adds to the clock: the weekday (0 = Sunday), hour, minute and second that it was set to.
+const START: u16 = 0xd4a9;
+/// The clock as the game read it last: days (two bytes, the high one first), hours, minutes, seconds.
+const CLOCK: u16 = 0xd4bd;
 const STATUS_FLAGS: u16 = 0xd7e3;
 const MONEY: u16 = 0xd7e5;
 const COINS: u16 = 0xd7ec;
@@ -33,6 +37,9 @@ const CAUGHT: u16 = 0xde7b;
 const SEEN: u16 = 0xdead;
 /// No wild Pokémon, in `STATUS_FLAGS`.
 const NO_WILD: u8 = 1 << 5;
+/// In the sixth and seventh byte of `OPTIONS`: the time is shown with 24 hours; the game goes by the cartridge's clock.
+const HOURS_24: u8 = 1 << 4;
+const BY_CLOCK: u8 = 1 << 3;
 
 // The saved game, in the cartridge's second bank.
 const SAVED: usize = 0x2008;
@@ -45,6 +52,8 @@ pub const MAX_COINS: u32 = 50_000;
 pub const MAX_POINTS: u32 = 9_999;
 pub const STACK: u8 = 99;
 pub const TEAM: usize = 6;
+const DAY: i64 = 24 * 60 * 60;
+pub const WEEK: i64 = 7 * DAY;
 
 /// Work RAM (bank n at n * 0x1000) and cartridge RAM (bank n at n * 0x2000), 32 KB each.
 #[derive(Clone, PartialEq, Eq)]
@@ -75,16 +84,25 @@ fn bag(p: Pocket) -> (u16, usize) {
 }
 
 impl Game {
-    /// Finds the player's game, or says why it can't be changed now. `ran`: the cartridge has run (`Machine::has_run`).
-    pub fn find(memory: Memory, ran: bool) -> Result<Self, &'static str> {
+    /// The player's game, whatever it is doing. None = there is none yet. `ran`: the cartridge has run
+    /// (`Machine::has_run`).
+    pub fn any(memory: Memory, ran: bool) -> Option<Self> {
         if memory.wram.len() < 0x8000 || memory.sram.len() < 0x8000 {
-            return Err("This cartridge has no save to edit.");
+            return None;
         }
         let saved = SAVED_MARKS.iter().all(|&(at, v)| memory.sram[at] == v)
             && sum(&memory.sram[SAVED..SAVED + DATA_SIZE]).to_le_bytes() == memory.sram[SAVED_SUM..SAVED_SUM + 2];
         let live = ran && memory.wram[usize::from(TIMER_RUNS) - 0xc000] != 0;
-        let g = Self { memory, live };
-        if live {
+        (live || saved).then_some(Self { memory, live })
+    }
+
+    /// Finds the player's game, or says why it can't be changed now.
+    pub fn find(memory: Memory, ran: bool) -> Result<Self, &'static str> {
+        if memory.sram.len() < 0x8000 {
+            return Err("This cartridge has no save to edit.");
+        }
+        let g = Self::any(memory, ran).ok_or("No game to edit yet. Start one on the Game Boy and save it.")?;
+        if g.live {
             if g.get(LINK_MODE) != 0 {
                 return Err("Finish the link first.");
             }
@@ -94,8 +112,6 @@ impl Game {
             if g.get(SCRIPT_RUNS) != 0 || g.get(MAP_STATUS) != 2 {
                 return Err("The game is busy. Close its menus and texts on the Game Boy first.");
             }
-        } else if !saved {
-            return Err("No game to edit yet. Start one on the Game Boy and save it.");
         }
         let team = g.team();
         if team.len() != usize::from(g.get(PARTY)) || !team.iter().all(Mon::is_sane) {
@@ -152,6 +168,37 @@ impl Game {
 
     pub fn player(&self) -> String {
         decode(&self.take::<8>(PLAYER_NAME))
+    }
+
+    // ---- the time
+
+    /// Does the game go by the cartridge's clock? Else it counts the time itself while it is played (a choice when a game
+    /// is started).
+    pub fn by_clock(&self) -> bool {
+        self.get(OPTIONS + 6) & BY_CLOCK != 0
+    }
+
+    pub fn shows_24_hours(&self) -> bool {
+        self.get(OPTIONS + 4) & HOURS_24 != 0
+    }
+
+    fn start(&self) -> i64 {
+        let [day, hour, minute, second] = self.take(START).map(i64::from);
+        ((day * 24 + hour) * 60 + minute) * 60 + second
+    }
+
+    /// The time in the game: seconds since Sunday, 0:00. `clock`: what the cartridge's clock has counted.
+    pub fn time(&self, clock: i64) -> i64 {
+        let [high, low, hour, minute, second] = self.take(CLOCK).map(i64::from);
+        let own = ((((high & 1) * 256 + low) * 24 + hour) * 60 + minute) * 60 + second;
+        (self.start() + if self.by_clock() { clock } else { own }).rem_euclid(WEEK)
+    }
+
+    /// Moves the time on by so many seconds, or back, in a game that counts it itself.
+    pub fn move_time(&mut self, by: i64) {
+        let t = (self.start() + by).rem_euclid(WEEK);
+        self.put(START, &[t / DAY, t / 3600 % 24, t / 60 % 60, t % 60].map(|n| n as u8));
+        self.seal();
     }
 
     pub fn player_id(&self) -> u16 {
@@ -379,6 +426,16 @@ pub mod tests {
         g
     }
 
+    impl Game {
+        /// Started at `start` (weekday, hour, minute, second), and the clock last read as `clock`.
+        pub fn set_time_for_test(&mut self, start: [u8; 4], clock: [u8; 5], by_clock: bool) {
+            self.put(START, &start);
+            self.put(CLOCK, &clock);
+            self.set(OPTIONS + 6, if by_clock { BY_CLOCK } else { 0 });
+            self.seal();
+        }
+    }
+
     pub fn plan(kind: Kind, level: u8) -> Plan {
         Plan {
             kind,
@@ -426,6 +483,44 @@ pub mod tests {
         assert!(Game::find(g.memory.clone(), true).is_ok_and(|g| g.live));
         g.set(BATTLE_MODE, 1);
         assert!(Game::find(g.memory, true).is_err());
+    }
+
+    #[test]
+    fn a_game_that_counts_the_time_itself_can_be_set() {
+        for live in [true, false] {
+            let mut g = blank(live);
+            // Started on a Tuesday at 21:30:15; since then the game has counted 257 days, 3 hours, 40 minutes and 50 seconds.
+            g.put(START, &[2, 21, 30, 15]);
+            g.put(CLOCK, &[1, 1, 3, 40, 50]);
+            g.seal();
+            assert!(!g.by_clock() && !g.shows_24_hours());
+            // 257 days are 36 weeks and 5 days, and midnight has passed: Monday, 1:11:05.
+            let monday = DAY + 3600 + 11 * 60 + 5;
+            assert_eq!([g.time(0), g.time(12_345)], [monday; 2], "whatever the cartridge's clock says");
+            g.move_time(-2 * 3600);
+            assert_eq!((g.time(0), g.take::<4>(START)), (monday - 2 * 3600, [2, 19, 30, 15]));
+            // Past the end of the week.
+            g.move_time(-monday);
+            assert_eq!(g.time(0), WEEK - 2 * 3600);
+            assert!(Game::find(g.memory.clone(), live).is_ok_and(|n| n == g), "the sum is right again");
+            // By the cartridge's clock it is that and the start, with what the game read from it last left aside.
+            g.set(OPTIONS + 6, BY_CLOCK);
+            g.set(OPTIONS + 4, HOURS_24);
+            g.put(START, &[6, 23, 59, 59]);
+            assert!(g.by_clock() && g.shows_24_hours());
+            assert_eq!([g.time(0), g.time(1), g.time(140 * DAY + 61)], [WEEK - 1, 0, 60]);
+        }
+    }
+
+    #[test]
+    fn a_busy_game_still_tells_the_time() {
+        let mut g = blank(true);
+        g.set(BATTLE_MODE, 1);
+        assert!(Game::any(g.memory.clone(), true).is_some_and(|g| g.live) && Game::find(g.memory, true).is_err());
+        let empty = Memory { wram: vec![0; 0x8000], sram: vec![0; 0x8000] };
+        assert!(Game::any(empty, true).is_none());
+        let none = Memory { wram: vec![1; 0x8000], sram: Vec::new() };
+        assert!(Game::any(none.clone(), true).is_none() && Game::find(none, true).is_err());
     }
 
     #[test]

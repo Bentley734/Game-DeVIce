@@ -47,8 +47,8 @@ impl Lcd {
                 self.centred(6, "CARTRIDGES", HOT);
                 self.fill(20, 16, 120, 1, TEXT);
                 if app.roms.is_empty() {
-                    for (i, t) in ["NO GAMES YET.", "PUT YOUR OWN ROMS IN", "DATA/DIGAMMA/ROMS", "THEN PRESS A."].iter().enumerate() {
-                        self.centred(46 + i as i32 * 14, t, TEXT);
+                    for (i, t) in ["NO GAMES YET.", "PUT YOUR OWN ROMS IN", "MODS/.PENGVIN/DATA/", "DIGAMMA-GBC/ROMS", "THEN PRESS A."].iter().enumerate() {
+                        self.centred(40 + i as i32 * 14, t, TEXT);
                     }
                 }
                 let first = app.cursor.saturating_sub(4).min(app.roms.len().saturating_sub(9));

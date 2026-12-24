@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-24)
+
+- **Set RTC.** One press in the mod's settings sets the clocks in all your cartridges to the real weekday and time, so that day and night in games like Pokémon Crystal are those outside your window. From there they keep running, also while the game is off.
+- **Settings for each console.** Below the main settings there's now a page for the Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo and Genesis: every setting once more, only for that console's cartridges, and Set RTC for their clocks. With a controller, the keyboard or the mouse.
+- **Fixed: saves from other emulators.** A Game Boy save with a clock at its end and most Game Boy Advance saves weren't taken ("Battery save size or format does not match"). Now they are, and the clock goes on from where it was.
+
 ## 0.4.0 (2026-12-23)
 
 - **The Game Boy has your cartridge's buttons.** Super Nintendo: X and Y, and L and R on the back, left and right of the cartridge like on an Analogue Pocket. Game Boy Advance: L and R. Genesis: its six buttons, A, B, C and the smaller X, Y and Z above them. With a Game Boy, Game Boy Color or NES cartridge it stays a plain Game Boy Color. The buttons change with the cartridge, also while you hold it, and the ones on the front show in the pause menu too.

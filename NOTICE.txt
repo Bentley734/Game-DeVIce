@@ -24,8 +24,8 @@ upstream/          Digamma for Windows v0.5.5 by Bentley734, GNU GPL version 3
                               https://github.com/Clownacy/clownmdemu-core
                    Versions, changes and licence files: UPSTREAM.md and the licence files in each folder.
 
-src/access/        A way into the Game Boy core's memory and a cartridge clock that keeps real time. Compiled around the
-                   core's own files, which stay as they are.
+src/access/        A way into the Game Boy core's memory, a cartridge clock that keeps real time, and a way to set the
+                   clocks. Compiled around the cores' own files, which stay as they are.
 
 src/art/           The Game Boy Color model and its textures:
                    "Game Boy Color" by wikiti, Creative Commons Attribution 4.0
@@ -38,6 +38,7 @@ crates/pengvin-mod/  PengVIn's crate for native mods, GNU GPL version 3 or later
                    https://iris.radicle.network/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b
 
 tests/demo.gbc     Digamma's own demo cartridge, made by its tests/make_demo_rom.py, GNU GPL version 3
+tests/gba-clock.s  The mod's own test cartridge for the Game Boy Advance's clock, GNU GPL version 3
 
 The addresses of Polished Crystal's data (src/pk/) come from the symbol file that its authors publish with each release:
 https://github.com/Rangi42/polishedcrystal. None of the cartridge's own data is in this repository; its letters, pictures

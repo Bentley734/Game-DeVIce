@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::consoles::Console;
 use crate::emu::{self, Machine};
 
 pub const FOLDERS: [&str; 6] = ["GB", "GBC", "GBA", "NES", "SNES", "Genesis"];
@@ -26,6 +27,7 @@ pub struct App {
     pub cursor: usize,
     pub title: String,
     pub system: Option<emu::System>,
+    pub console: Option<Console>,
     pub notice: Option<(String, Instant)>,
 }
 
@@ -68,10 +70,13 @@ impl App {
             cursor: 0,
             title: String::new(),
             system: None,
+            console: None,
             notice: None,
         };
         // The handheld has the last cartridge's buttons before that one runs: it's seen coming out of the pocket.
-        app.system = app.last().filter(|l| app.data.join("roms").join(l).is_file()).and_then(|l| emu::system_of(&l));
+        if let Some(last) = app.last().filter(|l| app.data.join("roms").join(l).is_file()) {
+            app.put_in(&last);
+        }
         app
     }
 
@@ -84,6 +89,11 @@ impl App {
         let last = self.last();
         self.cursor = self.roms.iter().position(|r| Some(r) == last.as_ref()).unwrap_or(0);
         self.screen = Screen::Library;
+    }
+
+    fn put_in(&mut self, name: &str) {
+        self.system = emu::system_of(name);
+        self.console = Console::of(name);
     }
 
     /// Whose buttons count: the running game's. The handheld's own menu and list have the same ones with every
@@ -109,7 +119,7 @@ impl App {
         match machine.load(name, resume) {
             Ok(()) => {
                 self.title = pretty(name);
-                self.system = emu::system_of(name);
+                self.put_in(name);
                 self.screen = Screen::Playing;
                 let _ = std::fs::write(self.data.join("last"), name);
             }

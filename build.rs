@@ -1,7 +1,7 @@
 //! Compiles Digamma's emulator cores (upstream C, unchanged) with the same file lists and flags as
-//! its own build scripts (build_pc.py, cores/*/build.py). Two Game Boy files are compiled through `src/access`,
-//! which includes them as they are and adds a way into the machine's memory and a cartridge clock that keeps
-//! real time.
+//! its own build scripts (build_pc.py, cores/*/build.py). Three files are compiled through `src/access`, which includes
+//! them as they are and adds a way into the Game Boy's memory, a cartridge clock that keeps real time, and a way to set
+//! the clocks.
 fn base() -> cc::Build {
     let mut b = cc::Build::new();
     b.include("upstream").std("gnu11").opt_level(2).warnings(false).pic(true);
@@ -45,7 +45,7 @@ fn main() {
         gba.define(d, None);
     }
     gba.define("MINIMAL_CORE", "2");
-    gba.file("upstream/cores/gba/gba.c").file("upstream/cores/gba/version.c");
+    gba.file("src/access/gba_clock.c").file("upstream/cores/gba/version.c");
     let lists = [
         ("arm", "arm decoder-arm decoder decoder-thumb isa-arm isa-thumb"),
         ("core", "bitmap-cache cache-set cheats config core interface log map-cache mem-search serialize sync tile-cache timing"),

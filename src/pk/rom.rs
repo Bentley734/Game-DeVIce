@@ -7,7 +7,7 @@ use std::path::Path;
 /// The cartridge's title, size and FNV-1a hash.
 const TITLE: &[u8] = b"PKPCRYSTAL";
 const SIZE: usize = 0x20_0000;
-const HASH: u64 = include!("hash.in");
+pub const HASH: u64 = include!("hash.in");
 
 pub const NUM_SPECIES: usize = 0x123;
 pub const EGG: usize = 0xff;
@@ -465,8 +465,12 @@ pub mod tests {
     use super::*;
 
     /// The cartridge named by DG_PK_ROM; the tests that need it pass without it.
+    pub fn cartridge_file() -> Option<std::path::PathBuf> {
+        std::env::var_os("DG_PK_ROM").map(Into::into)
+    }
+
     pub fn cartridge() -> Option<Rom> {
-        Rom::read(Path::new(&std::env::var("DG_PK_ROM").ok()?))
+        Rom::read(&cartridge_file()?)
     }
 
     #[test]

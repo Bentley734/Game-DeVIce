@@ -1,6 +1,9 @@
 //! Pad and keyboard to core key bits.
 
-use pengvin_mod::input::{self as inp, Input, Pad};
+use std::time::{Duration, Instant};
+
+use pengvin_mod::Host;
+use pengvin_mod::input::{self as inp, Pad};
 use pengvin_mod::phone::{PRESS_ACCEPT, PRESS_BACK, PRESS_DOWN, PRESS_LEFT, PRESS_RIGHT, PRESS_UP};
 
 use crate::body;
@@ -8,12 +11,14 @@ use crate::emu::{self, System};
 
 pub struct Raw {
     pub pad: Pad,
+    /// The mouse buttons (`inp::MOUSE_…`).
+    pub mouse: u32,
     vk: [bool; KEYS],
 }
 
-const KEYS: usize = 20;
+const KEYS: usize = 21;
 /// The last one, E, only tells that the player types: it is what opens a cash machine.
-const VKS: [u8; KEYS] = [0x26, 0x28, 0x25, 0x27, 0x58, 0x5A, 0x0D, 0x08, 0x41, 0x53, 0x44, 0x43, 0x1B, 0x09, 0xA1, 0x56, 0x21, 0x22, 0x20, 0x45];
+const VKS: [u8; KEYS] = [0x26, 0x28, 0x25, 0x27, 0x58, 0x5A, 0x0D, 0x08, 0x41, 0x53, 0x44, 0x43, 0x1B, 0x09, 0xA1, 0x56, 0x21, 0x22, 0x20, 0x46, 0x45];
 const K_UP: usize = 0;
 const K_DOWN: usize = 1;
 const K_LEFT: usize = 2;
@@ -33,6 +38,7 @@ const K_V: usize = 15;
 const K_CLOSER: usize = 16;
 const K_FARTHER: usize = 17;
 const K_SPACE: usize = 18;
+const K_F: usize = 19;
 
 /// Which buttons of the pad put the handheld away (the setting's choices). None is one the systems use
 /// (the shoulder buttons: only on systems that have them), nor View + Menu: held, that ends PengVIn.
@@ -40,14 +46,50 @@ pub const AWAY: [&str; 3] = ["L2 + R2", "L1 + R1", "None"];
 /// How far a trigger is pulled to count.
 const PULLED: f32 = 0.5;
 
-pub fn read(input: &Input) -> Raw {
-    Raw { pad: input.pad_state(0).unwrap_or_default(), vk: std::array::from_fn(|i| input.is_key_down(VKS[i])) }
+pub fn read(host: &Host) -> Raw {
+    let (input, more) = (host.input(), &host.raw().input_more);
+    // SAFETY: the host's own table, called with its context.
+    let mouse = unsafe { (more.mouse_buttons)(more.ctx) };
+    Raw { pad: input.pad_state(0).unwrap_or_default(), mouse, vk: std::array::from_fn(|i| input.is_key_down(VKS[i])) }
+}
+
+/// Where the mouse pointer is, as parts of the window's width and height. The overlay is as large as the window.
+pub fn pointer(host: &Host) -> Option<(f32, f32)> {
+    let more = &host.raw().input_more;
+    let mut at = inp::PointerView { size: inp::PointerView::SIZE_V1_6, ..Default::default() };
+    // SAFETY: the host's own table, called with its context; `at` is as large as it says.
+    let known = unsafe { (more.pointer_view)(more.ctx, &raw mut at) };
+    (known && at.flags & inp::POINTER_IN_WINDOW != 0).then_some((at.x, at.y))
 }
 
 /// These keys as far as the handheld has them, for the fingers and the drawn buttons. Its own menu (no system) only
 /// knows the Game Boy's.
 pub fn on_handheld(bits: u16, system: Option<System>) -> u16 {
     bits & body::Pad::of(system).keys()
+}
+
+/// Keys that are held down press again: after a moment, then fast.
+#[derive(Default)]
+pub struct Again(Option<(u16, Instant)>);
+
+const AGAIN_AFTER: Duration = Duration::from_millis(400);
+const AGAIN_EVERY: Duration = Duration::from_millis(80);
+
+impl Again {
+    /// The keys that press again now, of those that have been held since the last time.
+    pub fn press(&mut self, held: u16, now: Instant) -> u16 {
+        match &mut self.0 {
+            _ if held == 0 => self.0 = None,
+            Some((keys, next)) if *keys == held => {
+                if now >= *next {
+                    *next = now + AGAIN_EVERY;
+                    return held;
+                }
+            }
+            other => *other = Some((held, now + AGAIN_AFTER)),
+        }
+        0
+    }
 }
 
 impl Raw {
@@ -106,13 +148,18 @@ impl Raw {
         self.b(inp::PAD_X) || self.vk[K_SPACE]
     }
 
+    /// The press that makes a setting what it was, in the title's own menus too.
+    pub fn restore(&self) -> bool {
+        self.b(inp::PAD_X) || self.vk[K_F]
+    }
+
     pub fn types(&self) -> bool {
         self.vk.iter().any(|&k| k)
     }
 
     /// Is a button, trigger or key still down that the game would act on?
     pub fn anything(&self) -> bool {
-        self.pad.buttons != 0 || self.pad.left_trigger.max(self.pad.right_trigger) > 0.05 || self.vk.iter().any(|&k| k)
+        self.mouse != 0 || self.pad.buttons != 0 || self.pad.left_trigger.max(self.pad.right_trigger) > 0.05 || self.vk.iter().any(|&k| k)
     }
 
     pub fn bits(&self, system: Option<System>) -> u16 {
@@ -161,12 +208,19 @@ impl Raw {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::app::{App, Screen};
 
-    fn pad(left_trigger: f32, right_trigger: f32, buttons: u32) -> Raw {
-        Raw { pad: Pad { buttons, left_trigger, right_trigger, ..Pad::default() }, vk: [false; KEYS] }
+    pub const ESC: usize = K_ESC;
+
+    /// With one key down.
+    pub fn key(k: usize) -> Raw {
+        Raw { pad: Pad::default(), mouse: 0, vk: std::array::from_fn(|i| i == k) }
+    }
+
+    pub fn pad(left_trigger: f32, right_trigger: f32, buttons: u32) -> Raw {
+        Raw { pad: Pad { buttons, left_trigger, right_trigger, ..Pad::default() }, mouse: 0, vk: [false; KEYS] }
     }
 
     #[test]
@@ -183,7 +237,6 @@ mod tests {
     fn the_handhelds_own_menu_has_the_same_buttons_with_every_game() {
         let data = std::env::temp_dir().join(format!("digamma-layout-{}", std::process::id()));
         let mut app = App::new(data.clone());
-        let key = |k: usize| Raw { pad: Pad::default(), vk: std::array::from_fn(|i| i == k) };
         for system in [None, Some(System::Gb), Some(System::Gba), Some(System::Nes), Some(System::Snes), Some(System::Genesis)] {
             app.system = system;
             for screen in [Screen::Menu, Screen::Library] {
@@ -231,6 +284,15 @@ mod tests {
             assert_eq!(on(system), emu::A, "{system:?}");
         }
         assert_eq!(on(Some(System::Gba)), emu::A | emu::L2 | emu::R2);
+    }
+
+    #[test]
+    fn a_key_held_down_presses_again_after_a_moment() {
+        let (mut again, start) = (Again::default(), Instant::now());
+        let mut at = |held: u16, ms: u64| again.press(held, start + Duration::from_millis(ms));
+        assert_eq!([at(emu::UP, 0), at(emu::UP, 390), at(emu::UP, 400), at(emu::UP, 440), at(emu::UP, 480)], [0, 0, emu::UP, 0, emu::UP]);
+        // Another key, or let go in between: from the start.
+        assert_eq!([at(emu::DOWN, 500), at(emu::DOWN, 890), at(emu::DOWN, 900), at(0, 910), at(emu::DOWN, 1000)], [0, 0, emu::DOWN, 0, 0]);
     }
 
     #[test]

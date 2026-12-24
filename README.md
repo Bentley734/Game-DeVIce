@@ -11,7 +11,9 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 - **Zoom**: click the left stick for the next step, or use the right stick to zoom smoothly. The Game Boy stays square to the view and in the middle.
 - **A screen you can read anywhere**: how brightly it shines follows the light around you, day and night.
 - **20 shell colours and 10 display filters**, picked in the pause menu. No restart needed.
-- **Save states, Quick Resume, fast forward**, and cartridge clocks that keep real time.
+- **Clocks in real time**: day and night in Pokémon Gold, Silver and Crystal are those outside your window, and the clock keeps running while the game is off. **Set RTC** in the settings sets it to the real weekday and time.
+- **Settings for each console**: its own shell colour, display filter, volume and more, if you want.
+- **Save states, Quick Resume and fast forward.**
 - **In the pause menu too** (with VISE installed), without your character.
 - **Extras for Pokémon Polished Crystal**: a save editor on the phone, and a Pokémon Center on every ATM.
 
@@ -32,6 +34,10 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 | From outside (a test camera, not a view of the mod) | In the pause menu (with VISE) |
 |---|---|
 | ![The character playing, seen over her shoulder](docs/outside.jpg) | ![In the pause menu](docs/pause.jpg) |
+
+| The cartridge's clock | A console's own settings |
+|---|---|
+| ![Pokémon's clock shows the real time](docs/clock.jpg) | ![The page of the Game Boy Color with Set RTC](docs/console.jpg) |
 
 ![The 20 shell colours](docs/shells.jpg)
 
@@ -114,6 +120,25 @@ Pause → PengVIn → Mods → Digamma GBC:
 | Volume | default **0.8** |
 | Zoom when it opens | a fixed step, or the last one you used |
 | Put away with | **L2 + R2**, or another pair of buttons |
+| Set RTC | sets the clocks in all your cartridges |
+| Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo, Genesis | opens a page with the same settings once more, only for that console's cartridges, and with **Set RTC** for them |
+
+What you change on a console's page gets a red mark and counts only while one of its cartridges is in. Everything else goes by the main settings. **X** (keyboard: F) gives a setting back to them. Which console a cartridge belongs to goes by its file: `.gb` is Game Boy, `.gbc` Game Boy Color.
+
+### Clocks
+
+Some cartridges have a clock, like those of Pokémon Gold, Silver, Crystal, Ruby, Sapphire and Emerald, and of games made from them like Polished Crystal. It goes by your computer's clock, not by the time in the car game, and it keeps running while the Game Boy is put away and while the game is off.
+
+**Set RTC** makes the time in those games the real one, and shows what it is now. It only sets the clock; your saved game stays as it is. (Only a Polished Crystal game that was started without the cartridge's clock keeps its time in the saved game. There **Take back** in Bill's PC undoes it.) Two things to know:
+
+- Start the game once before, or save in it for Ruby, Sapphire and Emerald.
+- When summer time starts or ends, press it again.
+
+![Set RTC in the mod's settings](docs/set-rtc.jpg)
+
+### Saves from other emulators
+
+Put the Game Boy away and copy the `.sav` into `~/.local/share/PengVIn/mods/.pengvin/data/digamma-gbc/saves/`, into the folder that its cartridge has in `roms`, and name it like the cartridge file with `.sav` added. For `roms/GBC/Crystal.gbc` that's `saves/GBC/Crystal.gbc.sav`. If there's a clock at its end, it goes on from there. If you've played that cartridge here before, choose **Restart game** in the handheld menu afterwards.
 
 ## Pokémon Polished Crystal
 
@@ -150,7 +175,6 @@ For [Polished Crystal 3.2.3](https://github.com/Rangi42/polishedcrystal), drawn 
 
 - The Game Boy *is* the phone: while it's out, the phone's model is reshaped in memory, and put back afterwards. Another phone of the same model close by changes for that time too, and the phone's own button hints stay on the screen.
 - Holding View and Menu together for two seconds quits the game. That's PengVIn's own shortcut.
-- A `.sav` from another emulator that has a clock at its end must be cut to its RAM size (32,768 bytes for most Pokémon games).
 - No game files are touched.
 
 ## Uninstall

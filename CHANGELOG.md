@@ -1,5 +1,15 @@
 # Changelog
 
+## Windows 0.5.1-r11
+
+- Single-file Windows setup for VODKA and LMB with launcher detection, an offline 3D mesh builder, backups and rollback on failure.
+- In-hand 3D model with raised controls, zoom and a live LCD. A standard display and independent HUD are available without a custom mesh.
+- 21 shell finishes, including Black and Charcoal. Reduced plastic sheen, richer colours and shell dimming at night preserve LCD brightness.
+- Live colour previews and per-console settings. Keyboard, Xbox and PlayStation controls work from the library through gameplay.
+- See the [Windows guide](WINDOWS.md) for compatibility, saves and differences from PengVIn.
+
+## PengVIn releases
+
 ## 0.5.1 (2026-12-24)
 
 - **Pokemon extras** are one switch in the mod's settings now, **off** at first:

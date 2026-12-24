@@ -1,3 +1,23 @@
+# Game DeVIce for Windows
+
+Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
+
+**[Download the Windows installer](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11/Game-DeVIce-0.5.1-r11-Setup.exe)** · [Manual ZIP, source and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11) · [Windows guide](WINDOWS.md)
+
+![Game DeVIce installer with VODKA and LMB launcher selection](docs/windows-setup.png)
+
+1. Close the game. Run the standalone EXE and select your launcher. Setup checks for VISE and shows what will change.
+2. For the full 3D model, reuse an installed mesh or choose your own [standard phone display file](WINDOWS.md#full-3d-model). Without it, you can use the standard display and HUD.
+3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** on the phone. Press **Ctrl+Shift+G** for the HUD.
+
+The full model has raised controls, a working LCD and 21 finishes. Open Settings with **Triangle**, **Y** or **F2** in the library. Use left and right on **Shell** to change colours live.
+
+![All 21 shell finishes rendered offline, from Atomic Purple to Black](docs/windows-shells.png)
+
+For Linux, see the [original PengVIn release](https://github.com/StrawberryEggRoll/Game-DeVIce/releases). The following documentation describes that host.
+
+---
+
 # Game DeVIce for PengVIn
 
 A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) mod for the steely wheely automobiley (the car game): your character takes out a **Game Boy Color**, and you play your own cartridges on it. Based on Bentley734's [Digamma](https://github.com/Bentley734/Digamma-PC), with the [Game Boy Color model](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by Wikiti.
@@ -10,7 +30,7 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 - **Six systems**: Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo and Genesis. You bring your own cartridge files; none are included.
 - **Zoom**: click the left stick for the next step, or use the right stick to zoom smoothly. The Game Boy stays square to the view and in the middle.
 - **A screen you can read anywhere**: how brightly it shines follows the light around you, day and night.
-- **20 shell colours and 10 display filters**, picked in the pause menu. No restart needed.
+- **21 shell colours and 10 display filters**, picked in the pause menu. No restart needed.
 - **Clocks in real time**: day and night in Pokémon Gold, Silver and Crystal are those outside your window, and the clock keeps running while the game is off. **Set RTC** in the settings sets it to the real weekday and time.
 - **Settings for each console**: its own shell colour, display filter, volume and more, if you want.
 - **Save states, Quick Resume and fast forward.**
@@ -39,7 +59,7 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 |---|---|
 | ![Pokémon's clock shows the real time](docs/clock.jpg) | ![The page of the Game Boy Color with Set RTC](docs/console.jpg) |
 
-![The 20 shell colours](docs/shells.jpg)
+![The original 20 shell colours before the new palette and Black finish](docs/shells.jpg)
 
 ### Buttons
 
@@ -63,7 +83,7 @@ Click the left stick (keyboard: G) for the next one, or push the right stick up 
 
 What's new: see [CHANGELOG.md](CHANGELOG.md).
 
-Get `game-device-<version>.zip` from [Releases](../../releases).
+Get `game-device-<version>.zip` from the [PengVIn releases](https://github.com/StrawberryEggRoll/Game-DeVIce/releases).
 
 ## Requirements
 
@@ -114,7 +134,7 @@ Pause → PengVIn → Mods → Game DeVIce:
 
 | | |
 |---|---|
-| Shell colour | 20 colours, default **Atomic Purple** |
+| Shell colour | 21 colours, default **Atomic Purple** |
 | Display filter | 10 looks, from plain to a grey Game Boy |
 | Screen brightness | 0.2 to 3, default **1** (what fits the light around you) |
 | Volume | default **0.8** |

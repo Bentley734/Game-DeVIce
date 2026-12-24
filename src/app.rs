@@ -20,6 +20,8 @@ pub struct App {
     pub data: PathBuf,
     /// The handheld is out (or coming out).
     pub out: bool,
+    #[cfg(windows)]
+    pub settings: Option<crate::windows::settings::Panel>,
     pub from_pause: bool,
     pub since: Instant,
     pub screen: Screen,
@@ -29,6 +31,14 @@ pub struct App {
     pub system: Option<emu::System>,
     pub console: Option<Console>,
     pub notice: Option<(String, Instant)>,
+}
+
+/// Names in the last-cartridge file must have the same form as scanner results.
+pub fn valid_cartridge(name: &str) -> bool {
+    let (dir,file) = name.split_once('/').map_or((None,name), |(d,n)|(Some(d),n));
+    dir.is_none_or(|d| FOLDERS.contains(&d))
+        && !file.contains(['/', '\\', ':'])
+        && emu::system_of(file).is_some()
 }
 
 /// Every cartridge in the folders, by name.
@@ -63,6 +73,8 @@ impl App {
         let mut app = Self {
             data,
             out: false,
+            #[cfg(windows)]
+            settings: None,
             from_pause: false,
             since: Instant::now(),
             screen: Screen::Library,
@@ -103,7 +115,8 @@ impl App {
     }
 
     fn last(&self) -> Option<String> {
-        std::fs::read_to_string(self.data.join("last")).ok().map(|s| s.trim().to_owned())
+        std::fs::read_to_string(self.data.join("last")).ok()
+            .map(|s|s.trim().to_owned()).filter(|s|valid_cartridge(s))
     }
 
     /// Takes the handheld out. Quick Resume: straight back into the last game.

@@ -1,3 +1,16 @@
+Game DeVIce for Windows, modified 2026-12-24
+=============================================
+Windows x64 VISE adaptation of StrawberryEggRoll's Game DeVIce v0.5.1
+https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1
+
+The Windows port adds game UI, input, audio, save path and build adapters.
+The Windows bridge and controller reader adapt Bentley734's BentleyPhone,
+Keyside and Digamma-PC code. The Windows rendering uses the modified Wikiti mesh
+and textures credited below. The software is licensed under GPL version 3.
+The VISE SDK headers in windows/sdk are by letilav0 (MIT, see sdk/LICENSE).
+The Windows installer uses the cover artwork supplied by Bentley734.
+The original credits and terms follow.
+
 Game DeVIce for PengVIn
 =======================
 
@@ -44,5 +57,6 @@ The addresses of Polished Crystal's data (src/pk/) come from the symbol file tha
 https://github.com/Rangi42/polishedcrystal. None of the cartridge's own data is in this repository; its letters, pictures
 and names are read from your own cartridge file.
 
-Game Boy, Nintendo and Pokemon are trademarks of their owners. This is an independent project. No cartridges, BIOS files or
-files of the game are included.
+Game Boy, Nintendo and Pokemon are trademarks of their owners. This is an independent project.
+The Windows installer and manual runtime ZIP contain no games, BIOS files or game assets.
+The source tree includes the homebrew test fixtures credited above.

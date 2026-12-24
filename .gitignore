@@ -3,3 +3,5 @@ __pycache__/
 *.sav
 *.state
 /roms
+/dist/
+/windows/Local-Replacement.ps1

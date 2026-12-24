@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
 
+use crate::emu::{self, System};
+
 /// Width, length and depth of the shell; a little flatter than the real one's 27 mm, for the fingers.
 pub const W: f32 = 0.0789;
 pub const L: f32 = 0.1335;
@@ -17,11 +19,21 @@ pub const T: f32 = 0.022;
 pub const FRONT_U: f32 = W / L;
 pub const BACK: [f32; 3] = [0.600, 0.0, 0.390];
 pub const SIDE: [f32; 4] = [0.610, 0.680, 0.370, 0.060];
-/// Plain patches of one colour, below that: the middle of patch `i`.
-pub const fn patch(i: usize) -> [f32; 2] {
-    [0.650 + 0.1 * (i % 4) as f32, 0.800 + 0.1 * (i / 4) as f32]
+/// Below that: the pictures of the buttons that other consoles have besides (their middles), the round ones, but for
+/// C, with the hollow around them and the shell where they go; and a plain dark patch.
+const X_CAP: [f32; 2] = texel(340, 422);
+const Y_CAP: [f32; 2] = texel(394, 422);
+const A_LEFT: [f32; 2] = texel(446, 420);
+const C_CAP: [f32; 2] = texel(491, 470);
+const LITTLE_CAPS: [[f32; 2]; 3] = [texel(491, 415), texel(413, 472), texel(453, 472)];
+const L_CAP: [f32; 2] = texel(333, 471);
+const R_CAP: [f32; 2] = texel(373, 471);
+/// L and R have this many of the front's texels per metre.
+const LR: f32 = 0.686;
+const DARK: [f32; 2] = texel(353, 502);
+const fn texel(x: u16, y: u16) -> [f32; 2] {
+    [x as f32 / 512.0, y as f32 / 512.0]
 }
-pub const DARK: usize = 0;
 
 /// Middles of the controls on the front, in the model's x and z, and sizes: the pad's half arm length and
 /// width, the round buttons' radius, the pills' half size. From wikiti's model, like the outline.
@@ -33,6 +45,93 @@ pub const ROUND: f32 = 0.00452;
 pub const SELECT: [f32; 2] = [-0.00555, -0.04477];
 pub const START: [f32; 2] = [0.00555, -0.04477];
 pub const PILL: [f32; 2] = [0.00358, 0.00102];
+/// The hollow around a button of that size, from its middle to its picture's edge.
+const HOLLOW: f32 = 0.0064;
+/// The Genesis' small buttons, above the large ones.
+const SMALL: f32 = 0.0036;
+
+/// A round button: its key, its middle on the front, its radius and the middle of its picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Round {
+    pub key: u16,
+    pub at: [f32; 2],
+    pub r: f32,
+    cap: [f32; 2],
+    /// The front's picture has the hollow around it; else the button brings its own.
+    painted: bool,
+}
+
+const fn painted(key: u16, at: [f32; 2], cap: [f32; 2]) -> Round {
+    Round { key, at, r: ROUND, cap, painted: true }
+}
+const fn added(key: u16, at: [f32; 2], r: f32, cap: [f32; 2]) -> Round {
+    Round { key, at, r, cap, painted: false }
+}
+const A_CAP: [f32; 2] = front(A[0], A[1]);
+const B_CAP: [f32; 2] = front(B[0], B[1]);
+
+/// The buttons on the handheld: those of the console whose cartridge is in. A and B, the pad, Select and
+/// Start are always in the same places.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pad {
+    /// Game Boy, Game Boy Color and NES: the handheld's own.
+    #[default]
+    Plain,
+    /// Game Boy Advance: L and R besides, on the back in the corners of the ledge, beside the cartridge.
+    Shoulders,
+    /// Super Nintendo: L and R, and Y and X above B and A.
+    Four,
+    /// Genesis: A, B and C, and the small X, Y and Z above them. B is where it was, C where A was.
+    Six,
+}
+
+impl Pad {
+    pub const ALL: [Self; 4] = [Self::Plain, Self::Shoulders, Self::Four, Self::Six];
+
+    pub fn of(system: Option<System>) -> Self {
+        match system {
+            Some(System::Gba) => Self::Shoulders,
+            Some(System::Snes) => Self::Four,
+            Some(System::Genesis) => Self::Six,
+            Some(System::Gb | System::Nes) | None => Self::Plain,
+        }
+    }
+
+    /// The round buttons; first the two that the front's picture has.
+    pub fn rounds(self) -> &'static [Round] {
+        const PLAIN: [Round; 2] = [painted(emu::A, A, A_CAP), painted(emu::B, B, B_CAP)];
+        const FOUR: [Round; 4] = [
+            PLAIN[0],
+            PLAIN[1],
+            added(emu::TRI, [0.03030, -0.00600], ROUND, X_CAP),
+            added(emu::L3, [0.01610, -0.01100], ROUND, Y_CAP),
+        ];
+        const SIX: [Round; 6] = [
+            painted(emu::TRI, A, C_CAP),
+            PLAIN[1],
+            added(emu::A, [0.00036, -0.02942], ROUND, A_LEFT),
+            added(emu::L2, [0.00190, -0.01730], SMALL, LITTLE_CAPS[0]),
+            added(emu::R2, [0.01610, -0.01240], SMALL, LITTLE_CAPS[1]),
+            added(emu::L3, [0.03020, -0.00740], SMALL, LITTLE_CAPS[2]),
+        ];
+        match self {
+            Self::Plain | Self::Shoulders => &PLAIN,
+            Self::Four => &FOUR,
+            Self::Six => &SIX,
+        }
+    }
+
+    /// Whether it has L (the key `L2`) and R (`R2`) on the back.
+    pub fn shoulders(self) -> bool {
+        matches!(self, Self::Shoulders | Self::Four)
+    }
+
+    /// All the keys it has.
+    pub fn keys(self) -> u16 {
+        let shoulders = if self.shoulders() { emu::L2 | emu::R2 } else { 0 };
+        self.rounds().iter().fold(0xcf | shoulders, |keys, b| keys | b.key)
+    }
+}
 
 /// The right half of the outline, in millimetres, from the middle of the bottom up to the top; per level.
 const EDGE: [&[[f32; 2]]; 3] = [
@@ -58,9 +157,11 @@ pub struct Vertex {
 pub struct Mesh {
     pub v: Vec<Vertex>,
     pub t: Vec<[u32; 3]>,
+    /// How many of the triangles, from the first on, are the same with every console's buttons.
+    pub same: usize,
 }
 
-fn front(x: f32, z: f32) -> [f32; 2] {
+const fn front(x: f32, z: f32) -> [f32; 2] {
     [(x / W + 0.5) * FRONT_U, 0.5 - z / L]
 }
 
@@ -72,6 +173,12 @@ fn back(x: f32, z: f32) -> [f32; 2] {
 /// The front's picture for a control at `at`, drawn in a little so that its walls don't show the shell.
 fn within(at: [f32; 2], x: f32, z: f32) -> [f32; 2] {
     front(at[0] + (x - at[0]) * 0.93, at[1] + (z - at[1]) * 0.93)
+}
+
+/// A round button's picture; `tight` draws it in.
+fn picture(b: &Round, tight: f32) -> impl Fn(f32, f32) -> [f32; 2] {
+    let (at, cap, k) = (b.at, b.cap, tight / L);
+    move |x, z| [cap[0] + (x - at[0]) * k, cap[1] - (z - at[1]) * k]
 }
 
 fn unit(v: [f32; 3]) -> [f32; 3] {
@@ -197,14 +304,86 @@ impl Mesh {
     }
 
     /// A round button with a slightly domed top.
-    fn dome(&mut self, at: [f32; 2], r: f32, n: usize, h: f32) {
-        let uv = |x: f32, z: f32| within(at, x, z);
-        let ids = self.bands(
-            at,
-            &circle(r, n),
-            &[(r * 0.45, -h, [0.12, -1.0], &uv), (r * 0.10, 0.0003 - h, [0.40, -1.0], &uv), (0.0, 0.0008 - h, [1.0, -0.25], &uv), (0.0, 0.0005, [1.0, 0.0], &uv)],
-        );
+    fn dome(&mut self, b: &Round, n: usize, h: f32) {
+        let (r, uv) = (b.r, picture(b, 0.93));
+        let ids = self.bands(b.at, &circle(r, n), &[(r * 0.10, 0.0002 - h, [0.30, -1.0], &uv), (0.0, 0.0008 - h, [1.0, -0.25], &uv), (0.0, 0.0005, [1.0, 0.0], &uv)]);
         self.cap(&ids[0]);
+    }
+
+    /// The same from farther away.
+    fn knob(&mut self, b: &Round, n: usize, h: f32) {
+        let uv = picture(b, 0.93);
+        let ids = self.bands(b.at, &circle(b.r, n), &[(0.0002, -h, [0.45, -1.0], &uv), (0.0, 0.0005, [1.0, -0.2], &uv)]);
+        self.cap(&ids[0]);
+    }
+
+    /// A round button at a level of detail; from far away it is only its picture.
+    fn button(&mut self, b: &Round, lod: usize) {
+        let small = b.r < ROUND;
+        match lod {
+            0 => self.dome(b, if small { 10 } else { 16 }, 0.0021 * b.r / ROUND),
+            1 if !small => self.knob(b, 6, 0.0019),
+            _ => {}
+        }
+    }
+
+    /// The hollow around a button that the front's picture doesn't have, just in front of it.
+    fn hollow(&mut self, b: &Round) {
+        let (h, y) = (HOLLOW * b.r / ROUND, -0.00008);
+        let [x, z] = b.at;
+        self.face(&[[x - h, y, z - h], [x + h, y, z - h], [x + h, y, z + h], [x - h, y, z + h]], picture(b, 1.0));
+    }
+
+    /// L (`side` = -1) or R (1): a button round the edge of the back, in the corner of the ledge beside the
+    /// cartridge. A line from its inner end over the back and the edge to its front end, drawn along the edge.
+    fn shoulder(&mut self, side: f32, lod: usize) {
+        // Millimetres: x, y and the line's place on the picture, with its outward direction in x and y.
+        const NEAR: [([f32; 3], [f32; 2]); 6] = [
+            ([30.2, 21.9, -7.3], [-1.0, 0.1]),
+            ([30.9, 25.2, -4.9], [-0.45, 0.9]),
+            ([38.2, 25.2, 2.4], [0.3, 0.95]),
+            ([40.6, 23.0, 4.7], [0.93, 0.37]),
+            ([40.6, 12.8, 6.9], [0.9, -0.44]),
+            ([39.0, 12.0, 7.4], [-0.1, -1.0]),
+        ];
+        const FAR: [([f32; 3], [f32; 2]); 3] = [([30.2, 25.0, -7.0], [-0.2, 1.0]), ([40.4, 25.0, 5.0], [0.7, 0.7]), ([40.4, 12.4, 7.4], [1.0, -0.1])];
+        // Along the edge: z, how far drawn in, and the direction's share upward.
+        const ENDS: [(f32, f32, f32); 4] = [(35.5, 0.9, -0.8), (36.5, 0.0, -0.15), (46.3, 0.0, 0.15), (49.0, 1.7, 0.85)];
+        let (line, ends): (&[_], &[_]) = if lod == 0 { (&NEAR, &ENDS) } else { (&FAR, &[ENDS[0], ENDS[3]]) };
+        let cap = if side < 0.0 { L_CAP } else { R_CAP };
+        let mid = (ENDS[0].0 + ENDS[3].0) / 2.0;
+        let rows: Vec<Vec<u32>> = ends
+            .iter()
+            .map(|&(z, inset, up)| {
+                line.iter()
+                    .map(|&([x, y, along], [nx, ny])| {
+                        // Only the back and the outside draw in; the rest is in the shell.
+                        let p = [(x - inset * nx.max(0.0)) * side / 1000.0, (y - inset * ny.max(0.0)) / 1000.0, z / 1000.0];
+                        // Seen from behind, so R's picture runs the other way.
+                        let uv = [cap[0] - along * side / 1000.0 / L * LR, cap[1] - (z - mid) / 1000.0 / L * LR];
+                        self.add(p, [nx * side, ny, up], uv)
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut quad = |a: u32, b: u32, c: u32, d: u32| {
+            for t in [[a, b, c], [a, c, d]] {
+                self.t.push(if side < 0.0 { [t[0], t[2], t[1]] } else { t });
+            }
+        };
+        for pair in rows.windows(2) {
+            for k in 0..line.len() - 1 {
+                quad(pair[0][k + 1], pair[0][k], pair[1][k], pair[1][k + 1]);
+            }
+        }
+        if lod == 0 {
+            // Its lower and upper end, as far as they stand out of the shell.
+            let (low, high) = (&rows[0], &rows[ends.len() - 1]);
+            quad(low[0], low[1], low[2], low[3]);
+            quad(low[0], low[3], low[4], low[5]);
+            quad(high[3], high[2], high[1], high[0]);
+            quad(high[5], high[4], high[3], high[0]);
+        }
     }
 
     /// The cross pad: half arm length, half arm width, height.
@@ -267,8 +446,8 @@ impl Mesh {
     }
 }
 
-/// The handheld at level of detail 0 (close up), 1 or 2.
-pub fn build(lod: usize) -> Mesh {
+/// The handheld at level of detail 0 (close up), 1 or 2, with these buttons. What all have in common comes first.
+pub fn build(lod: usize, pad: Pad) -> Mesh {
     let lod = lod.min(2);
     let mut m = Mesh::default();
     let outline = shell_outline(lod);
@@ -276,8 +455,8 @@ pub fn build(lod: usize) -> Mesh {
     let up = |x: f32, z: f32| SIDE[0] + SIDE[2] * ((z / L + 0.5) * 0.7 + (1.0 - x.abs() / W * 2.0) * if z > 0.0 { 0.3 } else { -0.3 } + 0.15).clamp(0.0, 1.0);
     let side = |y: f32| move |x: f32, z: f32| [up(x, z), SIDE[1] + SIDE[3] * (y / T)];
     let q = FRAC_1_SQRT_2;
-    // Rounded edges: radius f in front; behind, g inward and h deep.
-    let (f, g, h) = (0.0020, 0.0020, 0.0045);
+    // Rounded edges: radius f in front; behind, where hands cover it, one slope g inward and h deep.
+    let (f, g, h) = (0.0020, 0.0018, 0.0036);
     let k = 1.0 - q;
     let ids = if lod < 2 {
         m.bands(
@@ -290,7 +469,6 @@ pub fn build(lod: usize) -> Mesh {
                 (0.0, f, [1.0, 0.0], &side(f)),
                 (0.0, T - h, [1.0, 0.0], &side(T - h)),
                 (0.0, T - h, [1.0, 0.0], &back),
-                (g * k, T - h * k, [q, q * g / h], &back),
                 (g, T, [0.0, 1.0], &back),
             ],
         )
@@ -304,8 +482,8 @@ pub fn build(lod: usize) -> Mesh {
     if lod < 2 {
         let near = lod == 0;
         m.cross(PAD, PAD_SIZE[0], PAD_SIZE[1], 0.0023, if near { 0.0005 } else { 0.0 });
-        for at in [A, B] {
-            if near { m.dome(at, ROUND, 18, 0.0021) } else { m.stud(at, &circle(ROUND, 8), 0.0019) }
+        for b in &pad.rounds()[..2] {
+            m.button(b, lod);
         }
         if near {
             for at in [SELECT, START] {
@@ -313,7 +491,17 @@ pub fn build(lod: usize) -> Mesh {
             }
             // The cartridge's end in the top.
             let (x, z, y0, y1) = (0.0285, L / 2.0 + 0.0002, T - 0.0105, T - 0.0025);
-            m.face(&[[-x, y0, z], [x, y0, z], [x, y1, z], [-x, y1, z]], |_, _| patch(DARK));
+            m.face(&[[-x, y0, z], [x, y0, z], [x, y1, z], [-x, y1, z]], |_, _| DARK);
+        }
+    }
+    m.same = m.t.len();
+    for b in pad.rounds().iter().filter(|b| !b.painted) {
+        m.hollow(b);
+        m.button(b, lod);
+    }
+    if pad.shoulders() {
+        for side in [-1.0, 1.0] {
+            m.shoulder(side, lod);
         }
     }
     m.tangents();
@@ -347,12 +535,19 @@ pub fn pack_uv([u, v]: [f32; 2]) -> u32 {
 }
 
 /// The head of the phone's meshlet data: how many meshlets, triangles and vertex places, then per meshlet
-/// four words: culling, first vertex place | first triangle << 16, culling, culling.
+/// four words: its size (see [`size`]) in the low half and culling in the high one, first vertex place | first
+/// triangle << 16, culling, culling (its low 12 bits).
 pub fn head(count: usize) -> usize {
     12 + 16 * count
 }
 
-/// Meshlet data in place of `old`: the same head but for the culling words (those of the phone's first
+/// How a meshlet says how many vertex places and triangles it has.
+fn size((places, tris): (usize, usize)) -> Option<u32> {
+    let less = |n: usize| (1..=128).contains(&n).then(|| n as u32 - 1);
+    Some(less(places)? | less(tris)? << 7)
+}
+
+/// Meshlet data in place of `old`: the same head but for the culling numbers (those of the phone's first
 /// meshlet, which is never culled by its direction), because the title also keeps the shares elsewhere;
 /// then the triangles and the vertex numbers. Room that the mesh doesn't fill repeats the last triangle.
 /// None when `old` isn't of the shape `(meshlets, triangles, vertex places)` or the mesh doesn't fit.
@@ -368,6 +563,9 @@ pub fn meshlets(mesh: &Mesh, (count, tris, places): (usize, usize, usize), old: 
     let first = |i: usize| if i < count { (word(16 + 16 * i) as usize & 0xffff, word(16 + 16 * i) as usize >> 16) } else { (places, tris) };
     let room: Vec<(usize, usize)> =
         (0..count).map(|i| Some((first(i + 1).0.checked_sub(first(i).0)?, first(i + 1).1.checked_sub(first(i).1)?))).collect::<Option<_>>()?;
+    if (0..count).any(|i| Some(word(12 + 16 * i) & 0xffff) != size(room[i])) {
+        return None;
+    }
     let mut groups: Vec<(Vec<[u32; 3]>, Vec<u32>)> = vec![Default::default()];
     let mut seen: HashMap<u32, u32> = HashMap::new();
     let mut todo = mesh.t.iter();
@@ -392,8 +590,9 @@ pub fn meshlets(mesh: &Mesh, (count, tris, places): (usize, usize, usize), old: 
     groups.resize_with(count, Default::default);
     let mut out = old[..head(count)].to_vec();
     for i in 1..count {
-        for o in [0, 8, 12] {
-            out.copy_within(12 + o..16 + o, 12 + 16 * i + o);
+        for (o, culling) in [(12, 0xffff_0000), (20, u32::MAX), (24, 0xfff)] {
+            let w = word(o) & culling | word(16 * i + o) & !culling;
+            out[16 * i + o..][..4].copy_from_slice(&w.to_le_bytes());
         }
     }
     for (i, (t, _)) in groups.iter().enumerate() {
@@ -417,11 +616,16 @@ mod tests {
     /// The phone's parts: meshlets, triangles, vertex places, vertices.
     const ROOM: [(usize, usize, usize, usize); 3] = [(9, 1026, 991, 934), (5, 328, 517, 512), (1, 64, 101, 74)];
 
+    fn all() -> impl Iterator<Item = (usize, Pad)> {
+        (0..3).flat_map(|lod| Pad::ALL.map(|pad| (lod, pad)))
+    }
+
     #[test]
     fn every_level_fits_in_the_phones_place() {
-        for (lod, (m, t, p, v)) in ROOM.into_iter().enumerate() {
-            let mesh = build(lod);
-            println!("lod {lod}: {} triangles, {} vertices", mesh.t.len(), mesh.v.len());
+        for (lod, pad) in all() {
+            let (m, t, p, v) = ROOM[lod];
+            let mesh = build(lod, pad);
+            println!("lod {lod} {pad:?}: {} triangles ({} always), {} vertices", mesh.t.len(), mesh.same, mesh.v.len());
             assert!(mesh.v.len() <= v && mesh.t.len() <= t);
             // The phone's own shares, (first vertex place, first triangle) per meshlet.
             let shares: &[(u32, u32)] = match lod {
@@ -430,25 +634,89 @@ mod tests {
                 _ => &[(0, 0)],
             };
             let mut old = vec![0u8; head(m) + 4 * t + 2 * p];
-            let words = [m as u32 | 0x8000_0000, t as u32, p as u32].into_iter().chain(shares.iter().flat_map(|(v, t)| [0, v | t << 16, 0, 0]));
+            let share = |i: usize| shares.get(i).map_or((p, t), |s| (s.0 as usize, s.1 as usize));
+            let sizes: Vec<(usize, usize)> = (0..m).map(|i| (share(i + 1).0 - share(i).0, share(i + 1).1 - share(i).1)).collect();
+            let meshlet = |i: usize| [0x3000_0000 + (i as u32) * 0x10000 | size(sizes[i]).unwrap(), shares[i].0 | shares[i].1 << 16, 0x7f_f7ff + i as u32, 0x7ff];
+            let words = [m as u32 | 0x8000_0000, t as u32, p as u32].into_iter().chain((0..m).flat_map(meshlet));
             for (o, w) in old.chunks_exact_mut(4).zip(words) {
                 o.copy_from_slice(&w.to_le_bytes());
             }
-            let data = meshlets(&mesh, (m, t, p), &old).expect("fits");
+            let data = meshlets(&mesh, (m, t, p), &old).unwrap_or_else(|| panic!("lod {lod} {pad:?} doesn't fit"));
             assert_eq!(data.len(), old.len());
+            // What the title reads back from it: as many triangles from each meshlet as its size says.
+            let word = |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
+            let place = |k: usize| u32::from(u16::from_le_bytes([data[head(m) + 4 * t + 2 * k], data[head(m) + 4 * t + 2 * k + 1]]));
+            let mut read: Vec<[u32; 3]> = Vec::new();
+            for i in 0..m {
+                let (w, (first_v, first_t)) = (word(12 + 16 * i), share(i));
+                let (most_v, most_t) = ((w & 127) as usize + 1, (w >> 7 & 127) as usize + 1);
+                assert!((most_v, most_t) == sizes[i] && w >> 16 == 0x3000 && word(20 + 16 * i) == 0x7f_f7ff);
+                for k in first_t..first_t + most_t {
+                    let w = word(head(m) + 4 * k);
+                    let corners = [0, 7, 14].map(|s| (w >> s & 127) as usize);
+                    assert!((w >> 21) as usize == i && corners.iter().all(|c| *c < most_v), "lod {lod} {pad:?}: triangle {k} of meshlet {i}");
+                    read.push(corners.map(|c| place(first_v + c)));
+                }
+            }
+            let mut want = mesh.t.clone();
+            read.retain(|t| t[0] != t[1]);
+            want.sort();
+            read.sort();
+            read.dedup();
+            assert!(read == want, "lod {lod} {pad:?}: other triangles");
+        }
+    }
+
+    /// So that nothing flickers when a cartridge of another console goes in.
+    #[test]
+    fn the_shell_is_the_same_with_every_pad() {
+        for (lod, pad) in all() {
+            let (m, plain) = (build(lod, pad), build(lod, Pad::Plain));
+            assert!(plain.same == plain.t.len() && m.same == plain.same && m.t[..m.same] == plain.t[..]);
+            for (a, b) in m.v.iter().zip(&plain.v) {
+                assert!(a.p == b.p && a.n == b.n, "lod {lod} {pad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_consoles_that_had_them_get_more_buttons() {
+        for system in [None, Some(System::Gb), Some(System::Nes)] {
+            assert_eq!(Pad::of(system), Pad::Plain);
+        }
+        let own = emu::UP | emu::DOWN | emu::LEFT | emu::RIGHT | emu::SELECT | emu::START | emu::A | emu::B;
+        assert_eq!(Pad::Plain.keys(), own);
+        assert_eq!(Pad::of(Some(System::Gba)).keys(), own | emu::L2 | emu::R2);
+        assert_eq!(Pad::of(Some(System::Snes)).keys(), 0xfff);
+        assert_eq!(Pad::of(Some(System::Genesis)).keys(), 0xfff);
+        assert!(!Pad::Plain.shoulders() && !Pad::Six.shoulders());
+        assert!(Pad::ALL.iter().enumerate().all(|(i, pad)| i == *pad as usize));
+    }
+
+    #[test]
+    fn buttons_have_room_between_them() {
+        for pad in Pad::ALL {
+            let all = pad.rounds();
+            for (i, a) in all.iter().enumerate() {
+                assert!(a.at[0].abs() + a.r < W / 2.0 - 0.003 && a.at[1] + a.r < 0.0, "{a:?}: off the shell or under the lens");
+                for b in &all[..i] {
+                    let gap = (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]) - a.r - b.r;
+                    assert!(gap > 0.003, "{a:?} {b:?}: {gap}");
+                }
+            }
         }
     }
 
     #[test]
     fn faces_turn_outward() {
-        for lod in 0..3 {
-            let m = build(lod);
+        for (lod, pad) in all() {
+            let m = build(lod, pad);
             for t in &m.t {
                 let [a, b, c] = t.map(|i| m.v[i as usize]);
                 let (d, e): ([f32; 3], [f32; 3]) = (std::array::from_fn(|k| b.p[k] - a.p[k]), std::array::from_fn(|k| c.p[k] - a.p[k]));
                 let n = unit([d[1] * e[2] - d[2] * e[1], d[2] * e[0] - d[0] * e[2], d[0] * e[1] - d[1] * e[0]]);
                 let s: f32 = (0..3).map(|k| n[k] * (a.n[k] + b.n[k] + c.n[k])).sum();
-                assert!(s > 0.0, "lod {lod}: {a:?} {b:?} {c:?}");
+                assert!(s > 0.0, "lod {lod} {pad:?}: {a:?} {b:?} {c:?}");
             }
         }
     }
@@ -465,8 +733,8 @@ mod tests {
     #[test]
     fn tangents_pack_like_the_titles() {
         assert_eq!(pack_frame([0.0, 1.0, 0.0], [-1.0, 0.0, 0.0, -1.0]) >> 20, 0xa00);
-        for lod in 0..3 {
-            for v in build(lod).v {
+        for (lod, pad) in all() {
+            for v in build(lod, pad).v {
                 let d = v.n[0] * v.t[0] + v.n[1] * v.t[1] + v.n[2] * v.t[2];
                 assert!(d.abs() < 1e-3 && (v.t[0] * v.t[0] + v.t[1] * v.t[1] + v.t[2] * v.t[2] - 1.0).abs() < 1e-3, "{v:?}");
             }
@@ -478,7 +746,7 @@ mod tests {
     #[ignore]
     fn write_mesh() {
         use std::fmt::Write as _;
-        let m = build(0);
+        let m = build(0, Pad::Plain);
         let mut s = String::new();
         for t in &m.t {
             for v in t.map(|i| m.v[i as usize]) {
@@ -490,8 +758,8 @@ mod tests {
 
     #[test]
     fn texture_spots_stay_on_the_picture() {
-        for lod in 0..3 {
-            assert!(build(lod).v.iter().all(|v| v.uv.iter().all(|c| (0.0..=1.0).contains(c))));
+        for (lod, pad) in all() {
+            assert!(build(lod, pad).v.iter().all(|v| v.uv.iter().all(|c| (0.0..=1.0).contains(c))));
         }
     }
 }

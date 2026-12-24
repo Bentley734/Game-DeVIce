@@ -3,6 +3,7 @@
 use pengvin_mod::input::{self as inp, Input, Pad};
 use pengvin_mod::phone::{PRESS_ACCEPT, PRESS_BACK, PRESS_DOWN, PRESS_LEFT, PRESS_RIGHT, PRESS_UP};
 
+use crate::body;
 use crate::emu::{self, System};
 
 pub struct Raw {
@@ -43,16 +44,10 @@ pub fn read(input: &Input) -> Raw {
     Raw { pad: input.pad_state(0).unwrap_or_default(), vk: std::array::from_fn(|i| input.is_key_down(VKS[i])) }
 }
 
-/// These keys as the Game Boy's own, for the thumbs and the drawn buttons: the other face buttons of a Super
-/// Nintendo or Genesis are A or B, whichever is on their side. Shoulder buttons have no place on it.
+/// These keys as far as the handheld has them, for the fingers and the drawn buttons. Its own menu (no system) only
+/// knows the Game Boy's.
 pub fn on_handheld(bits: u16, system: Option<System>) -> u16 {
-    let (a, b) = match system {
-        Some(System::Snes) => (emu::TRI, emu::L3),                        // X; Y
-        Some(System::Genesis) => (emu::TRI | emu::L3, emu::L2 | emu::R2), // C, Z; X, Y
-        _ => (0, 0),
-    };
-    let any = |keys: u16, key: u16| if bits & keys != 0 { key } else { 0 };
-    bits & 0xff | any(a, emu::A) | any(b, emu::B)
+    bits & body::Pad::of(system).keys()
 }
 
 impl Raw {
@@ -208,25 +203,34 @@ mod tests {
     }
 
     #[test]
-    fn every_face_button_puts_a_thumb_on_a_or_b() {
-        let on = |system, buttons| on_handheld(pad(0.0, 0.0, buttons).bits(Some(system)), Some(system));
-        for (button, snes, genesis) in [
-            (inp::PAD_A, emu::B, emu::B),
-            (inp::PAD_B, emu::A, emu::A),
-            (inp::PAD_X, emu::B, emu::A),
-            (inp::PAD_Y, emu::A, emu::B),
-            (inp::PAD_LEFT_SHOULDER, 0, emu::B),
-            (inp::PAD_RIGHT_SHOULDER, 0, emu::A),
-            (inp::PAD_DPAD_UP, emu::UP, emu::UP),
-            (inp::PAD_MENU, emu::START, emu::START),
-            (inp::PAD_VIEW, emu::SELECT, emu::SELECT),
-        ] {
-            assert_eq!(on(System::Snes, button), snes, "{button:#x}");
-            assert_eq!(on(System::Genesis, button), genesis, "{button:#x}");
+    fn every_button_goes_down_where_the_console_had_it() {
+        // Where on the handheld the button is that goes down: on the front, or L or R on the back.
+        let at = |system, button| {
+            let bits = pad(0.0, 0.0, button).bits(Some(system));
+            assert_eq!(on_handheld(bits, Some(system)), bits, "{system:?} {button:#x}: not on the handheld");
+            let pad = body::Pad::of(Some(system));
+            pad.rounds().iter().find(|b| b.key == bits).map(|b| b.at)
+        };
+        // The Super Nintendo's two rows: the controller's A and B below, X and Y above them.
+        let [a, b, x, y] = [inp::PAD_A, inp::PAD_B, inp::PAD_X, inp::PAD_Y].map(|k| at(System::Snes, k).unwrap());
+        assert!(x[0] < b[0] && a[0] < b[0] && a[1] < y[1] && x[1] > a[1] && y[1] > b[1], "{a:?} {b:?} {x:?} {y:?}");
+        assert_eq!([inp::PAD_LEFT_SHOULDER, inp::PAD_RIGHT_SHOULDER].map(|k| at(System::Snes, k)), [None; 2]);
+        // The Genesis' lower row from the left, then the upper one.
+        let six = [inp::PAD_X, inp::PAD_A, inp::PAD_B, inp::PAD_LEFT_SHOULDER, inp::PAD_Y, inp::PAD_RIGHT_SHOULDER].map(|k| at(System::Genesis, k).unwrap());
+        for row in six.chunks(3) {
+            assert!(row[0][0] < row[1][0] && row[1][0] < row[2][0], "{six:?}");
         }
-        for system in [System::Gb, System::Gba, System::Nes] {
-            assert_eq!(on(system, inp::PAD_A | inp::PAD_LEFT_SHOULDER | inp::PAD_RIGHT_SHOULDER), emu::A, "{system:?}");
+        assert!((0..3).all(|i| six[i + 3][1] > six[i][1] + 0.01));
+    }
+
+    #[test]
+    fn a_handheld_without_shoulder_buttons_shows_none_pressed() {
+        let all = inp::PAD_A | inp::PAD_LEFT_SHOULDER | inp::PAD_RIGHT_SHOULDER;
+        let on = |system: Option<System>| on_handheld(pad(0.0, 0.0, all).bits(system), system);
+        for system in [None, Some(System::Gb), Some(System::Nes)] {
+            assert_eq!(on(system), emu::A, "{system:?}");
         }
+        assert_eq!(on(Some(System::Gba)), emu::A | emu::L2 | emu::R2);
     }
 
     #[test]

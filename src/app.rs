@@ -58,7 +58,7 @@ impl App {
         for f in FOLDERS {
             let _ = std::fs::create_dir_all(data.join("roms").join(f));
         }
-        Self {
+        let mut app = Self {
             data,
             out: false,
             from_pause: false,
@@ -69,7 +69,10 @@ impl App {
             title: String::new(),
             system: None,
             notice: None,
-        }
+        };
+        // The handheld has the last cartridge's buttons before that one runs: it's seen coming out of the pocket.
+        app.system = app.last().filter(|l| app.data.join("roms").join(l).is_file()).and_then(|l| emu::system_of(&l));
+        app
     }
 
     pub fn say(&mut self, msg: impl Into<String>) {
@@ -199,5 +202,17 @@ mod tests {
     fn names_lose_folder_extension_and_tags() {
         assert_eq!(pretty("GBC/Some Game (USA) (Rev 1).gbc"), "Some Game");
         assert_eq!(pretty("demo.gb"), "demo");
+    }
+
+    #[test]
+    fn the_last_cartridge_is_in_from_the_start() {
+        let data = std::env::temp_dir().join(format!("digamma-last-{}", std::process::id()));
+        assert_eq!(App::new(data.clone()).system, None);
+        std::fs::write(data.join("last"), "SNES/Some Game.sfc\n").unwrap();
+        assert_eq!(App::new(data.clone()).system, None, "that file is gone");
+        std::fs::write(data.join("roms/SNES/Some Game.sfc"), "").unwrap();
+        let app = App::new(data.clone());
+        assert_eq!((app.system, app.layout()), (Some(emu::System::Snes), None));
+        let _ = std::fs::remove_dir_all(data);
     }
 }

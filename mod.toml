@@ -1,5 +1,5 @@
 name = "Digamma GBC"
-version = "0.3.1"
+version = "0.4.0"
 author = "StrawberryEggRoll (port of Bentley734's Digamma, GPL-3.0; Game Boy Color model by wikiti, CC BY 4.0)"
 description = "Pull out a Game Boy Color and play your own GB, GBC, GBA, NES, SNES and Genesis games. For Pokemon Polished Crystal: a save editor on the phone, and healing and trades at every ATM."
 library = "libdigamma.so"

@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use pengvin_mod::overlay::{MeshVertex, Overlay};
 
 use crate::app::App;
-use crate::body::{self, Mesh};
+use crate::body::{self, Mesh, Pad};
 use crate::grip::{V, cross, dot, unit};
 use crate::phoneswap::{LENS_H, LENS_TOP, LENS_W, LENS_X};
 use crate::screen::{self, Lcd};
@@ -24,14 +24,16 @@ const DEEP: [f32; 3] = [0.0013, 0.0005, 0.0011];
 /// Room around the handheld for its shadow, as a share of its length.
 const ROOM: f32 = 0.05;
 
-/// The keys that move together, their middle on the front and their half size.
-const CONTROLS: [(u16, [f32; 2], [f32; 2]); 5] = [
-    (emu::UP | emu::DOWN | emu::LEFT | emu::RIGHT, body::PAD, [body::PAD_SIZE[0]; 2]),
-    (emu::A, body::A, [body::ROUND; 2]),
-    (emu::B, body::B, [body::ROUND; 2]),
-    (emu::SELECT, body::SELECT, body::PILL),
-    (emu::START, body::START, body::PILL),
-];
+/// The keys that move together, their middle on the front and their half size: the pad, the pills, the round buttons.
+fn controls(pad: Pad) -> Vec<(u16, [f32; 2], [f32; 2])> {
+    let mut all = vec![
+        (emu::UP | emu::DOWN | emu::LEFT | emu::RIGHT, body::PAD, [body::PAD_SIZE[0]; 2]),
+        (emu::SELECT, body::SELECT, body::PILL),
+        (emu::START, body::START, body::PILL),
+    ];
+    all.extend(pad.rounds().iter().map(|b| (b.key, b.at, [b.r; 2])));
+    all
+}
 
 fn mix(a: f32, b: f32, k: f32) -> f32 {
     a + (b - a) * k
@@ -86,9 +88,18 @@ impl View {
     }
 }
 
+/// What is to be painted: how large, the shell's colour and the buttons.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    view: View,
+    shell: u32,
+    pad: Pad,
+}
+
 /// The model in one pose, ready to be painted.
 struct Scene {
     view: View,
+    pad: Pad,
     mesh: Mesh,
     /// Per vertex: its place on the picture, and how far down its button is (0 to 1).
     spots: Vec<(V, f32)>,
@@ -100,26 +111,27 @@ struct Scene {
 type Hit = (f32, u32, f32, f32);
 
 impl Scene {
-    fn new(view: View, shell: u32) -> Self {
-        let mut scene = Self { view, mesh: Mesh::default(), spots: Vec::new(), shell: art::body(shell).rgba, lens: glass::lens() };
+    fn new(Look { view, shell, pad }: Look) -> Self {
+        let mut scene = Self { view, pad, mesh: Mesh::default(), spots: Vec::new(), shell: art::body(shell).rgba, lens: glass::lens() };
         scene.press(0);
         scene
     }
 
     /// Puts these keys down.
     fn press(&mut self, keys: u16) {
-        self.mesh = body::build(0);
+        self.mesh = body::build(0, self.pad);
         self.spots.clear();
+        let controls = controls(self.pad);
         for v in &mut self.mesh.v {
             let mut down = 0.0;
-            for (i, (bits, at, half)) in CONTROLS.iter().enumerate() {
+            for (i, (bits, at, half)) in controls.iter().enumerate() {
                 let off = [v.p[0] - at[0], v.p[2] - at[1]];
                 if keys & bits == 0 || v.p[1] >= 0.0 || off[0].abs() > half[0] * 1.05 || off[1].abs() > half[1] * 1.05 {
                     continue;
                 }
                 if i > 0 {
                     down = 1.0;
-                    v.p[1] += DEEP[usize::from(i > 2)];
+                    v.p[1] += DEEP[usize::from(i < 3)];
                     continue;
                 }
                 let way = |more: u16, less: u16| f32::from(i8::from(keys & more != 0) - i8::from(keys & less != 0));
@@ -181,7 +193,7 @@ impl Scene {
         let mut c = [base[0], base[1], base[2]];
         // The lens is what isn't shell above the controls. Its print is finer than the shell's texture.
         let (x, y) = ((p[0] - LENS_X) / LENS_W + 0.5, (body::L / 2.0 - LENS_TOP - p[2]) / LENS_H);
-        let face = p[1].abs() < 0.0003 && p[2] > body::PAD[1] + 0.012;
+        let face = p[1].abs() < 0.00004 && p[2] > body::PAD[1] + 0.012;
         let glassy = if face { 1.0 - ((art::shell_share(uv) - 0.5) * 2.5 + 0.5).clamp(0.0, 1.0) } else { 0.0 };
         if glassy > 0.0 && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
             let print: [f32; 4] = texel(&self.lens, (glass::W, glass::H), [x, y]);
@@ -297,17 +309,18 @@ fn shadow(rgba: &mut [u8], w: usize, h: usize) {
 
 /// The handheld's picture, and the spots of its controls with keys down.
 struct Picture {
-    view: View,
-    shell: u32,
+    look: Look,
+    controls: Vec<(u16, [f32; 2], [f32; 2])>,
     rgba: Vec<u8>,
     /// Which control, its keys that are down, its part of the picture and that part's colours.
     spots: Vec<(usize, u16, [usize; 4], Vec<u8>)>,
 }
 
 impl Picture {
-    fn paint(view: View, shell: u32) -> Self {
+    fn paint(look: Look) -> Self {
+        let view = look.view;
         let View { w, h, .. } = view;
-        let mut scene = Scene::new(view, shell);
+        let mut scene = Scene::new(look);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
         let step = h.div_ceil(threads);
         let mut rgba = std::thread::scope(|s| {
@@ -316,18 +329,18 @@ impl Picture {
             parts.into_iter().flat_map(|p| p.join().unwrap_or_default()).collect::<Vec<u8>>()
         });
         shadow(&mut rgba, w, h);
-        let mut spots = Vec::new();
-        for (i, (bits, at, half)) in CONTROLS.into_iter().enumerate() {
+        let (mut spots, controls) = (Vec::new(), controls(look.pad));
+        for (i, &(bits, at, half)) in controls.iter().enumerate() {
             let part = view.part(at, half);
             let [x, y, pw, ph] = part;
             spots.push((i, 0, part, (y..y + ph).flat_map(|y| rgba[(y * w + x) * 4..][..pw * 4].iter().copied()).collect()));
             // Every way the pad can go, or just down.
-            for keys in (1..=emu::START).filter(|k| k & !bits == 0 && steady(*k) == *k) {
+            for keys in (1..=bits).filter(|k| k & !bits == 0 && steady(*k) == *k) {
                 scene.press(keys);
                 spots.push((i, keys, part, scene.paint(part)));
             }
         }
-        Self { view, shell, rgba, spots }
+        Self { look, controls, rgba, spots }
     }
 }
 
@@ -356,18 +369,20 @@ pub struct Handheld {
 }
 
 impl Handheld {
-    /// Has the picture for a screen this high ready; false while it is being painted.
-    pub fn ready(&mut self, o: &Overlay, shell: u32) -> bool {
+    /// Has the picture for a screen this high ready; false while it is being painted and there is no older one to
+    /// show meanwhile.
+    pub fn ready(&mut self, o: &Overlay, shell: u32, pad: Pad) -> bool {
         let view = View::new((o.height * 0.83).min(1800.0));
-        let fits = |p: &Picture| p.view == view && p.shell == shell;
-        if self.picture.as_ref().is_some_and(fits) {
+        let look = Look { view, shell, pad };
+        if self.picture.as_ref().is_some_and(|p| p.look == look) {
             return true;
         }
+        let older = self.picture.as_ref().is_some_and(|p| p.look.view == view);
         let Some(job) = self.job.take_if(|j| j.is_finished()) else {
-            self.job.get_or_insert_with(|| std::thread::spawn(move || Picture::paint(view, shell)));
-            return false;
+            self.job.get_or_insert_with(|| std::thread::spawn(move || Picture::paint(look)));
+            return older;
         };
-        let Some(picture) = job.join().ok().filter(fits) else { return false };
+        let Some(picture) = job.join().ok().filter(|p| p.look == look) else { return older };
         o.canvas_destroy(std::mem::take(&mut self.canvas));
         self.canvas = o.canvas_create(view.w as u32, view.h as u32).unwrap_or(0);
         o.canvas_update(self.canvas, &picture.rgba, view.w as u32 * 4);
@@ -379,9 +394,9 @@ impl Handheld {
     /// Draws it, `up` = 0 still below the screen to 1 in its place.
     pub fn draw(&mut self, o: &Overlay, app: &App, filter: u32, up: f32, keys: u16) {
         let Some(picture) = &self.picture else { return };
-        let view = picture.view;
+        let view = picture.look.view;
         let keys = steady(keys);
-        for (i, (bits, ..)) in CONTROLS.iter().enumerate() {
+        for (i, (bits, ..)) in picture.controls.iter().enumerate() {
             let now = keys & bits;
             if now != self.keys & bits
                 && let Some((_, _, [x, y, w, h], rgba)) = picture.spots.iter().find(|s| (s.0, s.1) == (i, now))
@@ -434,10 +449,14 @@ impl Handheld {
 mod tests {
     use super::*;
 
+    fn picture(tall: f32, shell: u32, pad: Pad) -> Picture {
+        Picture::paint(Look { view: View::new(tall), shell, pad })
+    }
+
     #[test]
     fn the_picture_shows_the_handheld_in_its_middle() {
-        let p = Picture::paint(View::new(200.0), 13);
-        let View { w, h, .. } = p.view;
+        let p = picture(200.0, 13, Pad::Plain);
+        let View { w, h, .. } = p.look.view;
         let px = |x: usize, y: usize| -> [u8; 4] { p.rgba[(y * w + x) * 4..][..4].try_into().unwrap() };
         assert_eq!(p.rgba.len(), w * h * 4);
         assert_eq!(px(0, 0)[3], 0);
@@ -449,32 +468,42 @@ mod tests {
 
     #[test]
     fn every_way_to_press_has_its_spot() {
-        let p = Picture::paint(View::new(200.0), 0);
-        let of = |i: usize| p.spots.iter().filter(|s| s.0 == i).map(|s| s.1).collect::<Vec<_>>();
-        assert_eq!(of(0).len(), 9);
-        assert_eq!(of(1), [0, emu::A]);
-        assert_eq!(of(4), [0, emu::START]);
-        for (_, _, [x, y, w, h], rgba) in &p.spots {
-            assert!(x + w <= p.view.w && y + h <= p.view.h && rgba.len() == w * h * 4);
-            // Well inside the shell: nothing of the shadow in it.
-            assert!(rgba.chunks_exact(4).all(|px| px[3] == 255));
+        for pad in Pad::ALL {
+            let p = picture(200.0, 0, pad);
+            let of = |i: usize| p.spots.iter().filter(|s| s.0 == i).map(|s| s.1).collect::<Vec<_>>();
+            assert_eq!(of(0).len(), 9);
+            for (i, (bits, ..)) in p.controls.iter().enumerate().skip(1) {
+                assert_eq!(of(i), [0, *bits]);
+            }
+            // All it has but L and R, which are on the back.
+            let all = p.controls.iter().fold(0, |all, c| all | c.0);
+            assert_eq!(all, pad.keys() & !if pad.shoulders() { emu::L2 | emu::R2 } else { 0 });
+            for (i, keys, [x, y, w, h], rgba) in &p.spots {
+                assert!(x + w <= p.look.view.w && y + h <= p.look.view.h && rgba.len() == w * h * 4);
+                // Well inside the shell: nothing of the shadow in it.
+                assert!(rgba.chunks_exact(4).all(|px| px[3] == 255));
+                let up = p.spots.iter().find(|s| (s.0, s.1) == (*i, 0)).unwrap();
+                assert!(*keys == 0 || up.3 != *rgba, "{pad:?} {keys:#x}: looks the same pressed");
+            }
         }
         assert_eq!(steady(emu::UP | emu::DOWN | emu::LEFT | emu::A), emu::LEFT | emu::A);
     }
 
-    /// `DG_LOOK=FILE [DG_TALL=1200] [DG_SHELL=0] [DG_KEYS=0] cargo test … look -- --ignored`: writes the picture.
+    /// `DG_LOOK=FILE [DG_TALL=1200] [DG_SHELL=0] [DG_PAD=0] [DG_KEYS=0] cargo test … look -- --ignored`: writes the
+    /// picture.
     #[test]
     #[ignore]
     fn look() {
         let number = |name: &str, or: u32| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
         let started = std::time::Instant::now();
-        let mut p = Picture::paint(View::new(number("DG_TALL", 1200) as f32), number("DG_SHELL", 0));
-        println!("{}x{} in {:?}", p.view.w, p.view.h, started.elapsed());
+        let mut p = picture(number("DG_TALL", 1200) as f32, number("DG_SHELL", 0), Pad::ALL[number("DG_PAD", 0) as usize]);
+        let View { w: wide, h: high, .. } = p.look.view;
+        println!("{wide}x{high} in {:?}", started.elapsed());
         let keys = number("DG_KEYS", 0) as u16;
-        for (i, (bits, ..)) in CONTROLS.iter().enumerate() {
+        for (i, (bits, ..)) in p.controls.iter().enumerate() {
             let (_, _, [x, y, w, h], rgba) = p.spots.iter().find(|s| (s.0, s.1) == (i, keys & bits)).unwrap();
             for row in 0..*h {
-                p.rgba[((y + row) * p.view.w + x) * 4..][..w * 4].copy_from_slice(&rgba[row * w * 4..][..w * 4]);
+                p.rgba[((y + row) * wide + x) * 4..][..w * 4].copy_from_slice(&rgba[row * w * 4..][..w * 4]);
             }
         }
         std::fs::write(std::env::var("DG_LOOK").unwrap(), &p.rgba).unwrap();

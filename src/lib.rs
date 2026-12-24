@@ -8,6 +8,9 @@
 //! (`glass`, `screen`, `glow`), both hands hold it and press its buttons (`grip`) and the camera looks at it
 //! (`zoom`). In the pause menu, where there is no phone, a painted one takes its place (`model`).
 //!
+//! It has the buttons of the console whose cartridge is in (`body::Pad`): X and Y, and L and R on the back, only
+//! where that had them.
+//!
 //! For Pokémon Polished Crystal (`pk`) there are two more: Bill's PC, a save editor on the phone (`bill`,
 //! `pc`), and the Pokémon Center at every ATM (`atm`, `atms`, `center`). Both change the game through `keeper`.
 //!
@@ -44,7 +47,7 @@ mod vise;
 mod zoom;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -56,6 +59,7 @@ use pengvin_mod::overlay::Overlay;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 
 use app::{App, Screen};
+use body::Pad;
 
 // Title 1.0.2.1 natives (hashes from VISE's catalog).
 const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
@@ -84,6 +88,8 @@ struct Shared {
     app: Mutex<App>,
     quit: AtomicBool,
     keys: AtomicU16,
+    /// Which buttons the handheld has (place in `Pad::ALL`): those of the console whose cartridge is in.
+    pad: AtomicUsize,
     shell: AtomicU32,
     filter: AtomicU32,
     /// The screen's brightness (f32 bits), 1 = as it should be.
@@ -139,6 +145,10 @@ impl Shared {
 
     fn hand(&self) -> Option<&hand::Hand> {
         self.hand.get().map(Arc::as_ref)
+    }
+
+    fn pad(&self) -> Pad {
+        Pad::ALL[self.pad.load(Ordering::Relaxed)]
     }
 
     /// The phone app opened or closed (script thread).
@@ -202,6 +212,8 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
             swallow = u16::MAX;
         }
         was_out = app.out;
+        let pad = Pad::of(app.system);
+        shared.pad.store(pad as usize, Ordering::Relaxed);
         shared.lit.store(app.out, Ordering::Relaxed);
         if app.out && focused && raw.away(shared.away.load(Ordering::Relaxed)) {
             if closing.get_or_insert_with(Instant::now).elapsed() >= CLOSE_HOLD {
@@ -226,7 +238,7 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
         if !app.out {
             app.close(&mut machine);
             shared.keys.store(0, Ordering::Relaxed);
-            grip::press(0);
+            grip::press(pad, 0);
             drop(app);
             // "Put away" on the handheld itself.
             let Some(h) = shared.hand().filter(|h| h.is_open()) else {
@@ -245,7 +257,7 @@ fn emulate(shared: &Shared, mut machine: emu::Machine) {
         let mut bits = if focused { raw.bits(app.layout()) } else { 0 };
         swallow &= raw.bits(app.layout());
         bits &= !swallow;
-        grip::press(keys::on_handheld(bits, app.layout()));
+        grip::press(pad, keys::on_handheld(bits, app.layout()));
         let menu = focused && (raw.menu() || shared.chord(OPEN_MENU, &raw.pad));
         let before = app.screen;
         if menu && !menu_was {
@@ -361,6 +373,7 @@ impl Digamma {
             }
             swap.keep(&self.shared.host, glow);
             if swap.active() {
+                swap.fit(&self.shared.host, self.shared.pad());
                 if let Some(phone) = swap.phone {
                     swap.light(&self.shared.host, phone);
                 }
@@ -382,7 +395,7 @@ impl Digamma {
             if !h.memory().read(e + 0x28, &mut b) {
                 return;
             }
-            match swap.apply(h, u64::from_le_bytes(b) as usize) {
+            match swap.apply(h, u64::from_le_bytes(b) as usize, self.shared.pad()) {
                 Ok(()) => {
                     swap.phone = Some(e);
                     if hand.is_seen() {
@@ -549,6 +562,7 @@ impl NativeMod for Digamma {
             app: Mutex::new(App::new(data)),
             quit: AtomicBool::new(false),
             keys: AtomicU16::new(0),
+            pad: AtomicUsize::new(0),
             shell: AtomicU32::new(0),
             filter: AtomicU32::new(0),
             bright: AtomicU32::new(1f32.to_bits()),
@@ -703,7 +717,7 @@ impl NativeMod for Digamma {
             return;
         }
         let mut handheld = self.handheld.lock().unwrap_or_else(|e| e.into_inner());
-        if !handheld.ready(surface, self.shared.shell.load(Ordering::Relaxed)) {
+        if !handheld.ready(surface, self.shared.shell.load(Ordering::Relaxed), self.shared.pad()) {
             // It comes up once its picture is painted.
             lift.0 = f32::MIN_POSITIVE;
             return;

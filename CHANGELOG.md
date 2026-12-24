@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (2026-12-23)
+
+- **The Game Boy has your cartridge's buttons.** Super Nintendo: X and Y, and L and R on the back, left and right of the cartridge like on an Analogue Pocket. Game Boy Advance: L and R. Genesis: its six buttons, A, B, C and the smaller X, Y and Z above them. With a Game Boy, Game Boy Color or NES cartridge it stays a plain Game Boy Color. The buttons change with the cartridge, also while you hold it, and the ones on the front show in the pause menu too.
+- **The fingers use them:** the thumb goes to every button on the front, and the index fingers press L and R behind the case.
+- **For modders:** [how I swapped the phone for a Game Boy](SWAP-THE-PHONE.md), and how to put your own screen and your own model there.
+
 ## 0.3.1 (2026-12-23)
 
 - **Fixed: A went back instead of picking** in the Game Boy's own menu and cartridge list while a Super Nintendo or Genesis cartridge was in (on a keyboard: Genesis only). They used that system's button layout. Now A picks and B goes back with every cartridge.

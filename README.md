@@ -5,7 +5,8 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 ![The character takes out the Game Boy Color, plays, looks closer and puts it away](docs/take-out.gif)
 
 - **A real Game Boy Color in the character's hands**, with your game running live on its screen. Put it away and your place is kept.
-- **Both hands hold it**, and the thumbs go to the D-pad, A, B, Select and Start as you press them. Both characters, on foot, in cars and on motorbikes.
+- **Both hands hold it**, and the fingers go to the buttons as you press them. Both characters, on foot, in cars and on motorbikes.
+- **It has your cartridge's buttons**: X and Y for Super Nintendo, the six of the Genesis pad, and L and R for Super Nintendo and Game Boy Advance. L and R are on the back, left and right of the cartridge, like on an Analogue Pocket. With a Game Boy, Game Boy Color or NES cartridge it's a plain Game Boy Color.
 - **Six systems**: Game Boy, Game Boy Color, Game Boy Advance, NES, Super Nintendo and Genesis. You bring your own cartridge files; none are included.
 - **Zoom**: click the left stick for the next step, or use the right stick to zoom smoothly. The Game Boy stays square to the view and in the middle.
 - **A screen you can read anywhere**: how brightly it shines follows the light around you, day and night.
@@ -13,6 +14,10 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 - **Save states, Quick Resume, fast forward**, and cartridge clocks that keep real time.
 - **In the pause menu too** (with VISE installed), without your character.
 - **Extras for Pokémon Polished Crystal**: a save editor on the phone, and a Pokémon Center on every ATM.
+
+## Learn how I did this
+
+**[How I swapped the phone for a Game Boy](SWAP-THE-PHONE.md)**, and how you can put your own screen and your own model on the phone, step by step.
 
 ## Screenshots
 
@@ -29,6 +34,12 @@ A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fti
 | ![The character playing, seen over her shoulder](docs/outside.jpg) | ![In the pause menu](docs/pause.jpg) |
 
 ![The 20 shell colours](docs/shells.jpg)
+
+### Buttons
+
+The Game Boy has the buttons of the cartridge that's in. They change with it.
+
+![The buttons with each system's cartridges, and L and R on the back](docs/buttons.jpg)
 
 ### Zoom levels
 
@@ -50,7 +61,7 @@ Get `digamma-gbc-<version>.zip` from [Releases](../../releases).
 
 ## Requirements
 
-- PengVIn **unstable 66d550a** or newer, the first one where mods can add phone apps (mod ABI 1.7). PengVIn's stable 0.3.1 (2aba0df), which only happens to have the same number as this mod, is one day older than that and refuses to load it. Tested on unstable 1d6b2fc.
+- PengVIn **unstable 66d550a** or newer, the first one where mods can add phone apps (mod ABI 1.7). PengVIn's stable 0.3.1 (2aba0df) is one day older than that and refuses to load it. Tested on unstable 1d6b2fc.
 - Game version 1.0.2.1
 - Linux x86_64
 - Optional: **VISE** (0.9.1 or newer, from PengVIn's mod browser) for the Game Boy Color row in the pause menu.
@@ -71,15 +82,23 @@ Or let the PengVIn Launcher build it: **Mods** → **Browse** → **Sources**, a
 |---|---|---|
 | Take it out | the phone's **Game Boy Color** tile | **F6**, or the phone |
 | Put it away | hold **L2 + R2** a moment | **F6** |
-| D-pad, A, B | D-pad or left stick, A, B | Arrows, X, Z |
+| D-pad | D-pad or left stick | Arrows |
 | Start, Select | Menu, View | Enter, Backspace |
-| L, R (GBA) | LB, RB | A, S |
 | Next zoom step | click the left stick | G |
 | Zoom smoothly | right stick up / down | Page Up / Page Down |
 | Handheld menu: save states, cartridges, restart | click the right stick | M or Esc |
 | Fast forward | R2 | Tab |
 
-In the handheld menu and the cartridge list, A picks and B goes back. In the games, SNES and Genesis buttons sit where they were on the real pads. On a keyboard: SNES X, Y, L and R are S, A, D and C; Genesis A, B and C are Z, X and C, its X, Y and Z are A, S and D.
+The other buttons go with the cartridge. On a controller, those of the Super Nintendo sit where they were on its own pad:
+
+| Cartridge | Buttons | Controller | Keyboard |
+|---|---|---|---|
+| Game Boy, Game Boy Color, NES | A, B | A, B | X, Z |
+| Game Boy Advance | A, B, L, R | A, B, LB, RB | X, Z, A, S |
+| Super Nintendo | A, B, X, Y, L, R | B, A, Y, X, LB, RB | X, Z, S, A, D, C |
+| Genesis | A, B, C, X, Y, Z | X, A, B, LB, Y, RB | Z, X, C, A, S, D |
+
+In the handheld menu and the cartridge list, A picks and B goes back.
 
 The buttons for taking it out, zoom and the handheld menu can be rebound in Pause → PengVIn → Mods. What puts it away is a setting of the mod.
 
@@ -145,12 +164,12 @@ cargo build --release   # target/release/libdigamma.so
 cargo test --release
 ```
 
-Needs a C compiler. Put `libdigamma.so` next to `mod.toml` in a folder named `digamma-gbc`. `crates/pengvin-mod` is a copy of PengVIn's mod library (ABI 1.7), `upstream` has Digamma's emulator setup and the cores. The tests that need a Polished Crystal cartridge take its path from `DG_PK_ROM` and are skipped without it.
+Needs a C compiler. What the parts do, and how to change the model and the screen: [SWAP-THE-PHONE.md](SWAP-THE-PHONE.md). Put `libdigamma.so` next to `mod.toml` in a folder named `digamma-gbc`. `crates/pengvin-mod` is a copy of PengVIn's mod library (ABI 1.7), `upstream` has Digamma's emulator setup and the cores. The tests that need a Polished Crystal cartridge take its path from `DG_PK_ROM` and are skipped without it.
 
 ## Credits and license
 
 - [Digamma](https://github.com/Bentley734/Digamma-PC) by Bentley734 (GPL-3.0): the original mod, its idea and its emulator setup. Cores: binjgb, mGBA, FCEUmm, LakeSnes and ClownMDEmu.
-- The model: ["Game Boy Color"](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by wikiti, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rebuilt with fewer polygons and repainted for the other shell colours.
+- The model: ["Game Boy Color"](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by wikiti, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rebuilt with fewer polygons, given the other systems' buttons and repainted for the other shell colours.
 - How the characters' skeletons are laid out: KLVS (Villain Wear) and Z-ROX (Modmee).
 - [Polished Crystal](https://github.com/Rangi42/polishedcrystal) by Rangi and contributors, and the symbol file that tells where its data is.
 - Game Boy, Nintendo and Pokémon belong to their owners. Not affiliated with them, the game's makers or PengVIn. No cartridges, BIOS files or game files are included.

@@ -16,7 +16,7 @@
 
 use pengvin_mod::{Host, LogLevel};
 
-use crate::body;
+use crate::body::{self, Pad};
 
 const OBJECT_POOL: usize = 0x0ABB_E2E8;
 /// Parts of other objects that move with them, such as the picture on the phone; +0x100 = the whole.
@@ -71,6 +71,15 @@ struct Patch {
     ours: Vec<u8>,
 }
 
+/// One level of the body among the patches: which one holds its triangles (its vertices come next), and the
+/// phone's numbers for it.
+#[derive(Clone, Copy)]
+struct Level {
+    patch: usize,
+    lod: usize,
+    counts: (usize, usize, usize),
+}
+
 /// The body material's pictures as the renderer sees them: numbers in the list of all textures. Slot 0 is
 /// the phone's colour and slot 5 how it shines, both in a format the host can't repaint. Slot 3, the worn
 /// look, and slot 1, the tint mask, it can: while the Game Boy is out slot 0 shows slot 3's picture and
@@ -89,6 +98,10 @@ pub struct Swap {
     lens: Option<[[f32; 3]; 2]>,
     /// Which of the patches is the live picture's glow.
     glow: Option<usize>,
+    /// The body's levels, where the middle of its front is in the phone's space, and the buttons it has now.
+    levels: Vec<Level>,
+    face: [f32; 3],
+    pad: Pad,
     pub tries: u32,
     /// The held phone's entity.
     pub phone: Option<usize>,
@@ -181,7 +194,7 @@ fn place_corners(raw: &mut [u8], [low, high]: [[f32; 3]; 2]) -> bool {
         let q = [if p[0] > 0.0 { high[0] } else { low[0] }, if p[1] > 0.0 { high[1] } else { low[1] }, low[2]];
         [q[1], q[2], q[0]]
     };
-    let (bx, w) = encode(&flat, &pts.iter().map(to).collect::<Vec<_>>());
+    let (bx, w) = encode(&flat, &pts.iter().map(to).collect::<Vec<_>>(), &[]);
     raw[0x60..0x6C].copy_from_slice(&bx[..0xC]);
     raw[0x70..0x80].copy_from_slice(&bx[0x10..]);
     raw[0x80..0x80 + w.len()].copy_from_slice(&w);
@@ -251,13 +264,15 @@ fn decode(hdr: &[u8], w: &[u8], n: usize) -> Option<Vec<[f32; 3]>> {
     )
 }
 
-/// Box bytes (+0x60..+0x80, keeping the axis mode and the last word) and words for model-space points.
-fn encode(hdr: &[u8], pts: &[[f32; 3]]) -> ([u8; 0x20], Vec<u8>) {
-    let stored: Vec<[f64; 3]> = pts.iter().map(|p| [f64::from(p[2]), f64::from(p[0]), f64::from(p[1])]).collect();
+/// Box bytes (+0x60..+0x80, keeping the axis mode and the last word) and words for model-space points; the box
+/// has room for the points `also`.
+fn encode(hdr: &[u8], pts: &[[f32; 3]], also: &[[f32; 3]]) -> ([u8; 0x20], Vec<u8>) {
+    let order = |p: &[f32; 3]| [f64::from(p[2]), f64::from(p[0]), f64::from(p[1])];
+    let stored: Vec<[f64; 3]> = pts.iter().map(order).collect();
     let tops = [f64::from((1u32 << 24) - 1), f64::from((1u32 << 24) - 1), f64::from((1u32 << 16) - 1)];
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for s in &stored {
+    for s in stored.iter().copied().chain(also.iter().map(order)) {
         for k in 0..3 {
             lo[k] = lo[k].min(s[k]);
             hi[k] = hi[k].max(s[k]);
@@ -311,10 +326,42 @@ fn points(raw: &[u8], n: usize) -> Option<Vec<[f32; 3]>> {
     decode(&raw[..0x80], &raw[0x80..], n)
 }
 
-fn place(raw: &mut [u8], pts: &[[f32; 3]]) {
-    let (bx, w) = encode(&raw[..0x80], pts);
+fn place(raw: &mut [u8], pts: &[[f32; 3]], also: &[[f32; 3]]) {
+    let (bx, w) = encode(&raw[..0x80], pts, also);
     raw[0x60..0x80].copy_from_slice(&bx);
     raw[0x80..0x80 + w.len()].copy_from_slice(&w);
+}
+
+/// The Game Boy at level `lod` with these buttons in place of the phone's own vertices `raw` and triangles `old`:
+/// the triangles without the console's own buttons, with them, and the vertices.
+fn body_for(raw: &[u8], old: &[u8], Level { lod, counts, .. }: Level, pad: Pad, face: [f32; 3]) -> Result<[Vec<u8>; 3], String> {
+    let n = vb_count(&raw[..0x80]).ok_or("unknown vertex buffer")?;
+    let mut mesh = body::build(lod, pad);
+    if mesh.v.len() > n {
+        return Err(format!("{} vertices don't fit in {n}", mesh.v.len()));
+    }
+    let put = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| face[k] + p[k]) };
+    let at = |k: usize| mesh.v[if k < mesh.v.len() { k } else { 0 }];
+    let mut ours = raw.to_vec();
+    // The same box with every console's buttons, so that the shell's numbers stay the same.
+    let all: Vec<[f32; 3]> = Pad::ALL.iter().flat_map(|p| body::build(lod, *p).v).map(|v| put(v.p)).collect();
+    place(&mut ours, &(0..n).map(|k| put(at(k).p)).collect::<Vec<_>>(), &all);
+    // Colour, normal, the two texture spots.
+    for (s, kind, value) in [
+        (1, 0x26, &(|_| u32::MAX) as &dyn Fn(usize) -> u32),
+        (2, 0x21, &|k| body::pack_frame(at(k).n, at(k).t)),
+        (3, 0x28, &|k| body::pack_uv(at(k).uv)),
+        (4, 0x28, &|k| body::pack_uv(at(k).uv)),
+    ] {
+        let r = stream(raw, n, s, kind).ok_or_else(|| format!("stream {s} isn't what it was"))?;
+        for (k, b) in ours[r].chunks_exact_mut(4).enumerate() {
+            b.copy_from_slice(&value(k).to_le_bytes());
+        }
+    }
+    let full = body::meshlets(&mesh, counts, old).ok_or("unknown triangle data")?;
+    mesh.t.truncate(mesh.same);
+    let bare = body::meshlets(&mesh, counts, old).ok_or("unknown triangle data")?;
+    Ok([bare, full, ours])
 }
 
 /// The material's picture table: shader group +0x80 is the body's material, +0x10 of it the list of texture
@@ -408,8 +455,36 @@ impl Swap {
         !self.patches.is_empty()
     }
 
-    /// Makes the phone whose handler is `handler` the Game Boy; Err says what was missing.
-    pub fn apply(&mut self, h: &Host, handler: usize) -> Result<(), String> {
+    /// Gives it another console's buttons while it is out.
+    pub fn fit(&mut self, h: &Host, pad: Pad) {
+        if !self.active() || self.pad == pad {
+            return;
+        }
+        self.pad = pad;
+        let mut done = 0;
+        for level in self.levels.clone() {
+            let [triangles, vertices, ..] = &mut self.patches[level.patch..] else { continue };
+            // The game may have streamed the model out and reused its place.
+            let still = |p: &Patch| {
+                let mut now = vec![0u8; p.ours.len()];
+                h.memory().read(p.at, &mut now) && now == p.ours
+            };
+            let Ok([bare, full, places]) = body_for(&vertices.orig, &triangles.orig, level, pad, self.face) else { continue };
+            if !still(triangles) || !still(vertices) {
+                continue;
+            }
+            // The card may draw in between: first the old buttons' triangles go, then the new ones' vertices
+            // come, then their triangles. The shell stays what it is all the while.
+            // SAFETY: the phone model's own buffers, checked when they became the Game Boy's.
+            let ok = unsafe { h.memory().write(triangles.at, &bare) && h.memory().write(vertices.at, &places) && h.memory().write(triangles.at, &full) };
+            (triangles.ours, vertices.ours) = (full, places);
+            done += usize::from(ok);
+        }
+        h.log(LogLevel::Info, &format!("model swap: buttons {pad:?}, {done} of {} levels", self.levels.len()));
+    }
+
+    /// Makes the phone whose handler is `handler` the Game Boy with these buttons; Err says what was missing.
+    pub fn apply(&mut self, h: &Host, handler: usize, pad: Pad) -> Result<(), String> {
         if self.active() {
             return Ok(());
         }
@@ -452,41 +527,26 @@ impl Swap {
         };
         let top = body::L / 2.0 - LENS_TOP;
         let lens = [corner(LENS_X - LENS_W / 2.0, top - LENS_H), corner(LENS_X + LENS_W / 2.0, top)];
-        let mut patches = Vec::new();
+        let (mut patches, mut levels) = (Vec::new(), Vec::new());
         for (i, (counts, part, data, vertices, raw, pts)) in found.into_iter().enumerate() {
-            let mut ours = raw.clone();
-            let n = pts.len();
-            match part {
-                Part::Gone | Part::Glass => place(&mut ours, &vec![put([0.0, body::T / 2.0, 0.0]); n]),
+            let ours = match part {
+                Part::Gone | Part::Glass => {
+                    let mut ours = raw.clone();
+                    place(&mut ours, &vec![put([0.0, body::T / 2.0, 0.0]); pts.len()], &[]);
+                    ours
+                }
                 Part::Body(lod) => {
-                    let mesh = body::build(lod);
-                    if mesh.v.len() > n {
-                        return Err(format!("part {i}: {} vertices don't fit in {n}", mesh.v.len()));
-                    }
-                    let at = |k: usize| mesh.v[if k < mesh.v.len() { k } else { 0 }];
-                    place(&mut ours, &(0..n).map(|k| put(at(k).p)).collect::<Vec<_>>());
-                    // Colour, normal, the two texture spots.
-                    for (s, kind, value) in [
-                        (1, 0x26, &(|_| u32::MAX) as &dyn Fn(usize) -> u32),
-                        (2, 0x21, &|k| body::pack_frame(at(k).n, at(k).t)),
-                        (3, 0x28, &|k| body::pack_uv(at(k).uv)),
-                        (4, 0x28, &|k| body::pack_uv(at(k).uv)),
-                    ] {
-                        let Some(r) = stream(&raw, n, s, kind) else {
-                            return Err(format!("part {i}: stream {s} isn't what it was"));
-                        };
-                        for (k, b) in ours[r].chunks_exact_mut(4).enumerate() {
-                            b.copy_from_slice(&value(k).to_le_bytes());
-                        }
-                    }
                     let mut old = vec![0u8; body::head(counts.0) + 4 * counts.1 + 2 * counts.2];
                     if !h.memory().read(data, &mut old) {
                         return Err(format!("part {i}: its triangles can't be read"));
                     }
-                    let new = body::meshlets(&mesh, counts, &old).ok_or_else(|| format!("part {i}: unknown triangle data"))?;
+                    let level = Level { patch: patches.len(), lod, counts };
+                    let [_, new, ours] = body_for(&raw, &old, level, pad, face).map_err(|why| format!("part {i}: {why}"))?;
+                    levels.push(level);
                     patches.push(Patch { at: data, orig: old, ours: new });
+                    ours
                 }
-            }
+            };
             patches.push(Patch { at: vertices, orig: raw, ours });
         }
         let mut bad = 0;
@@ -494,8 +554,8 @@ impl Swap {
             // SAFETY: the phone model's own buffers, whose sizes and layout were checked above.
             bad += u32::from(!unsafe { h.memory().write(p.at, &p.ours) });
         }
-        h.log(LogLevel::Info, &format!("model swap: {} pieces, {bad} failed, phone {lo:.3?}..{hi:.3?}", patches.len()));
-        self.patches = patches;
+        h.log(LogLevel::Info, &format!("model swap: {} pieces, {bad} failed, buttons {pad:?}, phone {lo:.3?}..{hi:.3?}", patches.len()));
+        (self.patches, self.levels, self.face, self.pad) = (patches, levels, face, pad);
         self.lens = Some(lens);
         self.colour = colour_of(h, geometry);
         if self.colour.is_none() {
@@ -514,6 +574,7 @@ impl Swap {
         self.lens = None;
         self.glow = None;
         self.phone = None;
+        self.levels.clear();
         let (mut put, all) = (0, self.patches.len());
         for p in self.patches.drain(..) {
             let mut now = vec![0u8; p.ours.len()];

@@ -71,6 +71,7 @@ def put(back,at,x0,x1,z0,z1,skip=()):
     # the window that these whole texels cover
     fx=lambda u:x0+(u/N-u0)/uw*(x1-x0); fz=lambda v:z1-(v/N-v0)/vh*(z1-z0)
     w,h=X1-X0,min(Y1,N)-Y0; win=(fx(X0),fx(X1),fz(min(Y1,N)),fz(Y0))
+    global base
     d=window(back,w,h,*win,skip); known=d['mat']>=0; base=base_colour(d); print('shell',(base*255).round())
     c=spread(split(d['rgb'],d['mat'],d['ao'],base),known,60); body[Y0:Y0+h,X0:X0+w]=shrink(c,w,h)
     r=spread(d['rough'][...,None],known,60)[...,0]; rough[Y0:Y0+h,X0:X0+w]=shrink(r,w,h); print('rough by material',[round(float(np.median(d['rough'][d['mat']==m])),2) for m in range(4) if (d['mat']==m).any()])
@@ -80,7 +81,7 @@ def put(back,at,x0,x1,z0,z1,skip=()):
     # the outermost millimetres are rounded differently: fade to the mesh's own shape
     edge=np.clip((l[...,2]-.90)/.09,0,1)[...,None]; o=o*edge+np.array([0,0,1.])*(1-edge)
     o=shrink(o,w,h); norm[Y0:Y0+h,X0:X0+w]=o/np.linalg.norm(o,axis=2,keepdims=True)
-put(False,(0,0,FU,1),-W/2,W/2,-L/2,L/2)
+put(False,(0,0,FU,1),-W/2,W/2,-L/2,L/2); front_base=base
 put(True,(BACK[0],BACK[1],BACK[2],BACK[2]*L/W),-W/2,W/2,-L/2,L/2)
 # the side: plain shell, two halves with a joint, a little dirt
 rng=np.random.default_rng(7); y0,y1=int(SIDE[1]*N)-3,int((SIDE[1]+SIDE[3])*N)+4; x0,x1=int(SIDE[0]*N)-5,N
@@ -89,7 +90,58 @@ deep=((np.arange(y0,y1)+.5)/N-SIDE[1])/SIDE[3]*T
 body[y0:y1,x0:x1,:3]=0; body[y0:y1,x0:x1,3]=.94+.06*dirt
 j=int(np.argmin(abs(deep-.0074))); body[y0+j,x0:x1,3]*=.42; norm[y0:y1,x0:x1]=(0,0,1)
 for o,s in ((-1,-.45),(1,.45)): norm[y0+j+o,x0:x1]=np.array([0,s,1])/np.hypot(s,1)
-body[int(.77*N):,int(.61*N):]=(.075,.075,.08,0)   # dark patches
+body[int(.77*N):,int(.61*N):]=(.075,.075,.08,0); rough[int(.77*N):,int(.61*N):]=.4   # dark patch
+# The buttons that other consoles have besides (body::X_CAP and so on): A and B with another letter, each in the shell
+# where it goes. The letters are lines of one width with round ends, like the model's; millimetres from the middle.
+arc=lambda cx,cy,rx,ry,a,b,n=14: [(cx+rx*np.cos(np.radians(t)),cy+ry*np.sin(np.radians(t))) for t in np.linspace(a,b,n)]
+LETTERS={'X':[[(-1.55,2.4),(1.55,-2.4)],[(1.55,2.4),(-1.55,-2.4)]],'Y':[[(-1.65,2.4),(0,.15)],[(1.65,2.4),(0,.15),(0,-2.4)]],'Z':[[(-1.5,2.35),(1.5,2.35),(-1.5,-2.35),(1.5,-2.35)]],
+ 'C':[arc(.15,0,1.8,2.4,48,312,22)],'L':[[(-1.2,2.4),(-1.2,-2.4),(1.45,-2.4)]],'R':[[(-1.35,-2.4),(-1.35,2.4),(.35,2.4)]+arc(.35,1.25,1.15,1.15,90,-90)+[(-1.35,.1)],[(.25,.1),(1.5,-2.4)]]}
+def lines(name,x,z,width=.53,dx=0):
+    "how much of each spot (millimetres) the letter covers"
+    d=np.full(x.shape,9.)
+    for l in LETTERS[name]:
+        for (a,b),(c,e) in zip(l,l[1:]):
+            a,c=a+dx,c+dx; t=np.clip(((x-a)*(c-a)+(z-b)*(e-b))/((c-a)**2+(e-b)**2),0,1); d=np.minimum(d,np.hypot(x-a-t*(c-a),z-b-t*(e-b)))
+    return np.clip((width/2-d)/abs(x[0,1]-x[0,0])+.5,0,1)
+def grid(h,w,half): return np.meshgrid(((np.arange(w)+.5)/w*2-1)*half,(1-(np.arange(h)+.5)/h*2)*half)
+def engrave(n,m,step,deep=.065):
+    "the letter's edges in the normals"
+    f=lambda a: np.asarray(Image.fromarray(a.astype(np.float32),'F').resize((a.shape[1]//2,a.shape[0]//2),Image.BOX).resize((a.shape[1],a.shape[0]),Image.BICUBIC))
+    gy,gx=np.gradient(f(m)*deep,step); n=n.copy(); n[...,0]+=gx; n[...,1]-=gy; return n/np.linalg.norm(n,axis=2,keepdims=True)
+def smooth(a,hole,n=1500):
+    "fills a hole evenly from its rim"
+    a=spread(a,~hole,60); v=a[hole]; ys,xs=np.nonzero(hole)
+    for _ in range(n): v=(a[ys-1,xs]+a[ys+1,xs]+a[ys,xs-1]+a[ys,xs+1])/4; a[hole]=v
+    return a
+def cap(name,middle,of,at,px=54,k=1):
+    "button `of` k times as large and with this letter (or its own), in the shell around `at`; px texels wide"
+    half=px/2/N*L; look=lambda c,h:(window(False,px,px,c[0]-h,c[0]+h,c[1]-h,c[1]+h),(c[0]-h,c[0]+h,c[1]-h,c[1]+h))
+    d,win=look(of,half/k); H,Wd=d['mat'].shape; x,z=grid(H,Wd,half/k*1000); r=np.hypot(x,z)
+    old=(abs(x+.55)<2.65)&(abs(z)<3.05)&(r<3.6)   # where its own letter is
+    if name is None: old[:]=False
+    rgb,ro,n=smooth(d['rgb'],old),smooth(d['rough'][...,None],old)[...,0],smooth(d['n'],old); m=lines(name,x,z) if name else x*0
+    rgb=rgb*(1-.22*m[...,None]); ro=ro+(.62-ro)*m; n=engrave(n/np.linalg.norm(n,axis=2,keepdims=True),m,x[0,1]-x[0,0]); l=low_normals(False,Wd,H,*win)
+    e,_=look(at,half); s=np.clip((r-5.2)/1.1,0,1)[...,None]; s=s*s*(3-2*s)
+    c=split(rgb,d['mat'],d['ao'],front_base)*(1-s)+split(e['rgb'],e['mat'],e['ao'],front_base)*s; ro=ro*(1-s[...,0])+e['rough']*s[...,0]
+    t=np.zeros_like(l); t[...,0]=1; t-=l*(t*l).sum(2,keepdims=True); t/=np.linalg.norm(t,axis=2,keepdims=True); b=np.cross(l,t)
+    o=np.stack([(n*t).sum(2),(n*b).sum(2),np.clip((n*l).sum(2),.35,1)],-1); edge=np.clip((l[...,2]-.90)/.09,0,1)[...,None]; o=o*edge+np.array([0,0,1.])*(1-edge)
+    o=shrink(o*(1-s)+e['n']*s,px,px); X,Y=int(middle[0]-px/2),int(middle[1]-px/2); q=np.s_[Y:Y+px,X:X+px]; body[q]=shrink(c,px,px); rough[q]=shrink(ro,px,px); norm[q]=o/np.linalg.norm(o,axis=2,keepdims=True)
+    return np.median(rgb[(r<4)&~old],0),float(np.median(ro[(r<4)&~old]))
+ABTN,BBTN,LITTLE=(.02870,-.01950),(.01453,-.02446),.0036/.00452
+tone,rub=cap('X',(340,422),ABTN,(.03030,-.00600)); cap('Y',(394,422),BBTN,(.01610,-.01100))
+cap(None,(446,420),ABTN,(.00036,-.02942),50); cap('C',(491,470),ABTN,ABTN,36)
+cap('X',(491,415),ABTN,(.00190,-.01730),40,LITTLE); cap('Y',(413,472),BBTN,(.01610,-.01240),40,LITTLE); cap('Z',(453,472),BBTN,(.03020,-.00740),40,LITTLE)
+# the shoulder buttons: the same plastic, worn at the edge; the letter in the middle of the part that is on the back;
+# LR of the front's texels per metre
+LR=.686
+def shoulder(name,middle,dx,w=40,h=38,S=6):
+    hx,hy=w/2/N*L*1000/LR,h/2/N*L*1000/LR; x,z=np.meshgrid(((np.arange(w*S)+.5)/(w*S)*2-1)*hx,(1-(np.arange(h*S)+.5)/(h*S)*2)*hy); m=lines(name,x,z,.62,dx)
+    noise=lambda a,b: np.asarray(Image.fromarray(rng.random((a,b)).astype(np.float32),'F').resize((w*S,h*S),Image.BICUBIC))-.5
+    fine,dirt=noise(h,w),noise(6,7); out=x*np.sign(dx)*-1; worn=np.exp(-((out-3.4)/.9)**2)*(.34+.5*noise(7,3))+np.exp(-((abs(z)-6.4)/.5)**2)*.20*(out<4)
+    rgb=tone*(1+.08*fine+.16*dirt+.9*np.clip(worn,0,1))[...,None]*(1-.26*m[...,None]); ro=np.clip(rub+.06*fine+.12*dirt+.12*worn,.2,1); ro+=(.62-ro)*m
+    n=np.zeros((h*S,w*S,3)); n[...,2]=1; n[...,0]+=.04*fine; n=engrave(n,m,x[0,1]-x[0,0]); X,Y=int(middle[0]-w/2),int(middle[1]-h/2); s=np.s_[Y:Y+h,X:X+w]
+    body[s]=np.concatenate([shrink(rgb,w,h),np.zeros((h,w,1))],-1); rough[s]=shrink(ro,w,h); norm[s]=shrink(n,w,h); norm[s]/=np.linalg.norm(norm[s],axis=2,keepdims=True)
+shoulder('L',(333,471),-1.3); shoulder('R',(373,471),1.3)
 b=body.copy(); b[...,3]/=2; out=lambda a,f:(np.clip(a,0,1)*255+.5).astype(np.uint8).tofile(HERE+'/'+f)
 out(b*[1,1,1,255/255*256/255],'body.bin')
 out(norm*.5+.5,'normal.bin'); out(rough,'rough.bin')

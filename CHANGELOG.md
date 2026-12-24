@@ -2,15 +2,12 @@
 
 ## 0.5.1 (2026-12-24)
 
-- **New name: Game DeVIce.** Before, the mod was called Digamma GBC. It's still based on Bentley734's Digamma.
-  - **Updating? Delete the old folder `digamma-gbc` from `mods` first.** The new one is called `game-device`.
-  - Your cartridges, saves and settings come along by themselves the first time it starts. Only keys that you've rebound need setting again.
 - **Pokemon extras** are one switch in the mod's settings now, **off** at first:
   - **On:** Bill's PC on the phone, and a Pokémon Center at every ATM
   - **Off:** just the Game Boy
   - They only work with Pokémon Polished Crystal 3.2.3. More games may be added by request.
   - If you've used them, switch them on once. No restart needed.
-- **PengVIn Launcher:** it now installs the finished release. Before, it built the mod on your computer. Links to the old address still work.
+- **PengVIn Launcher:** it now installs the finished release. Before, it built the mod on your computer.
 
 ## 0.5.0 (2026-12-24)
 

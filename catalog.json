@@ -15,7 +15,7 @@
       "cxx": true,
       "requires": [],
       "hotkeys": "Take it out: F6, or the Game Boy Color on the phone. Put it away: F6, or hold L2 + R2.",
-      "notes": "Your cartridges go into .pengvin/data/game-device/roms in the mods folder. Updating from Digamma GBC? Delete its folder digamma-gbc first; your cartridges, saves and settings come along.",
+      "notes": "Your cartridges go into .pengvin/data/game-device/roms in the mods folder.",
       "upstream": "https://github.com/StrawberryEggRoll/game-device",
       "prebuilt": {
         "repo": "StrawberryEggRoll/game-device",

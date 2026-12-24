@@ -1,6 +1,6 @@
 # Game DeVIce for PengVIn
 
-A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) mod for the steely wheely automobiley (the car game): your character takes out a **Game Boy Color**, and you play your own cartridges on it. Based on Bentley734's [Digamma](https://github.com/Bentley734/Digamma-PC), with the [Game Boy Color model](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by Wikiti. Up to version 0.5.0 it was called **Digamma GBC** ([updating](#updating-from-digamma-gbc)).
+A native [PengVIn](https://app.radicle.xyz/nodes/seed.radicle.garden/rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b) mod for the steely wheely automobiley (the car game): your character takes out a **Game Boy Color**, and you play your own cartridges on it. Based on Bentley734's [Digamma](https://github.com/Bentley734/Digamma-PC), with the [Game Boy Color model](https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19) by Wikiti.
 
 ![The character takes out the Game Boy Color, plays, looks closer and puts it away](docs/take-out.gif)
 
@@ -81,10 +81,6 @@ Get `game-device-<version>.zip` from [Releases](../../releases).
 5. Press **F6**, or open the phone and choose **Game Boy Color**.
 
 Or let the PengVIn Launcher do steps 2 and 3: **Mods** → **Browse** → **Sources**, add this repository's link, choose **Game DeVIce** and press **Install**.
-
-### Updating from Digamma GBC
-
-If you have version 0.5.0 or older, delete its folder `digamma-gbc` from `mods` first. Your cartridges, saves and settings aren't in there: the mod brings them along the first time it starts. Only keys that you've rebound need setting again.
 
 ## Controls
 

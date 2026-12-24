@@ -1,0 +1,46 @@
+GameDeVIce (Windows) 0.5.1-r11.1
+=================================
+
+Windows x64 | VODKA 0.9.2 or LMB 0.8.1 | Game 1.0.2.1 | VISE
+Choose one installation method. Back up your saves before updating.
+
+Recommended installation
+------------------------
+1. Close the game and standalone Digamma player. Make sure VISE is installed
+   in your launcher. The offline installer needs .NET Framework 4.8.
+2. Extract this archive and run Game-DeVIce-0.5.1-r11.1-Setup.exe.
+   The installer is unsigned. SHA256SUMS.txt lists the release file hashes.
+3. Select VODKA or LMB, then Review installation. Check the display mode
+   and any changes to the VISE stream loader or old player before installing.
+4. Setup reuses a verified display or builds it from your local game files.
+   If the game is not detected, go back and choose Game folder, then select
+   the folder containing levels.rpf and game_scarlett_master.exe.
+   The full model requires the VISE stream loader. Standard display still
+   supports the inset screen and the separate HUD.
+5. Click Open ROM folders and put your own unzipped cartridges in the
+   matching folders under mods\GameDevice\roms. Turn off Clean Session in LMB.
+6. Start the game and open Game Boy Color on the phone.
+
+Controls
+--------
+Triangle / Y / F2       Settings in the library, including shell color
+R3 / M                  Handheld menu during play
+L3 / G                  Cycle zoom
+Ctrl+Shift+G            Toggle the standalone HUD
+
+Manual installation and source
+------------------------------
+For manual setup, read WINDOWS.md and use Game-DeVIce-0.5.1-r11.1-VODKA-LMB.zip
+instead of the installer. The separate -source.zip is for developers.
+No game files, commercial cartridges, BIOS or VISE binaries are included.
+See LICENSE and NOTICE.txt for the software licenses, model and core credits.
+
+Original Game DeVIce by StrawberryEggRoll
+https://github.com/StrawberryEggRoll/Game-DeVIce
+
+Windows port by Bentley734
+https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1
+
+Modified Game Boy Color model by Wikiti, CC BY 4.0
+https://sketchfab.com/3d-models/game-boy-color-03c6fe28d45244d2acd55486e3cfee19
+https://creativecommons.org/licenses/by/4.0/

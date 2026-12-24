@@ -10,7 +10,7 @@ Play your own cartridges on a handheld inside the game. This Windows port of [St
 2. Review the changes and install. If setup cannot find the game, use **Game folder…** or **Screen file…**, or continue with **Standard display**. You can add the full model later.
 3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** on the phone. Press **Ctrl+Shift+G** for the HUD.
 
-**New in the r12 source build** — Enable [GTA sticks](WINDOWS.md#digamma-controls) to walk and look around while playing with the D-pad. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons. Both options are off by default. The r11.1 download above predates these changes.
+**New in the r12.1 source build** — Tap **L3** during play to toggle [GTA sticks](WINDOWS.md#digamma-controls). Walk and look around while playing with the D-pad. **Hold height** adjusts the Game Boy from its original position up to eye level. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons. The r11.1 download above predates these changes.
 
 The full model has raised controls, a working LCD and 21 finishes. Open Settings with **Triangle**, **Y** or **F2** in the library. Use left and right on **Shell** to change colours live.
 

@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 pushd "%~dp0..\.." || exit /b 1
 set "CSC_EXE=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 set "SETUP_DIR=windows\installer"
-set "PACKAGE=dist\Game-DeVIce-0.5.1-r12-VODKA-LMB.zip"
+set "PACKAGE=dist\Game-DeVIce-0.5.1-r12.1-VODKA-LMB.zip"
 set "TEST_EXE=target\InstallerTests.exe"
 
 if not exist "%CSC_EXE%" (

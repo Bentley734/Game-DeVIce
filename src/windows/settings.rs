@@ -4,6 +4,7 @@ use crate::{
     clock,
     consoles::*,
     emu::*,
+    grip::{DEFAULT_HEIGHT, HEIGHTS},
     keeper::Keeper,
 };
 use std::fmt::Write;
@@ -13,7 +14,8 @@ use std::path::{Path, PathBuf};
 const RTC_ROW: usize = COUNT + 1;
 const EXTRAS_ROW: usize = RTC_ROW + 1;
 const GTA_STICKS_ROW: usize = EXTRAS_ROW + 1;
-const LEFT_AB_ROW: usize = GTA_STICKS_ROW + 1;
+const HEIGHT_ROW: usize = GTA_STICKS_ROW + 1;
+const LEFT_AB_ROW: usize = HEIGHT_ROW + 1;
 const PANEL_ROWS: usize = LEFT_AB_ROW + 1;
 
 pub struct Panel {
@@ -28,6 +30,7 @@ pub struct Settings {
     pub extras: bool,
     pub world: bool,
     pub gta_sticks: bool,
+    pub(super) hold_height: usize,
     pub left_ab: bool,
     file: PathBuf,
     scope: usize,
@@ -43,6 +46,7 @@ impl Settings {
         let mut extras = false;
         let mut world = true;
         let mut gta_sticks = false;
+        let mut hold_height = DEFAULT_HEIGHT;
         let mut left_ab = false;
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -51,6 +55,12 @@ impl Settings {
                 "extras" => extras = v == "1",
                 "model" => world = v != "0",
                 "gta_sticks" => gta_sticks = v == "1",
+                "hold_height" => {
+                    hold_height = HEIGHTS
+                        .iter()
+                        .position(|(name, _)| name.eq_ignore_ascii_case(v))
+                        .unwrap_or(DEFAULT_HEIGHT);
+                }
                 "left_ab" => left_ab = v == "1",
                 _ => {
                     if let Some(i) = SETTINGS.iter().position(|s| s.key == k)
@@ -66,6 +76,7 @@ impl Settings {
             extras,
             world,
             gta_sticks,
+            hold_height,
             left_ab,
             file,
             scope: 0,
@@ -81,10 +92,11 @@ impl Settings {
     fn keep(&mut self) -> bool {
         let profiles_saved = self.values.keep();
         let mut text = format!(
-            "model={}\nextras={}\ngta_sticks={}\nleft_ab={}\n",
+            "model={}\nextras={}\ngta_sticks={}\nhold_height={}\nleft_ab={}\n",
             u8::from(self.world),
             u8::from(self.extras),
             u8::from(self.gta_sticks),
+            HEIGHTS[self.hold_height].0,
             u8::from(self.left_ab)
         );
         for (i, s) in SETTINGS.iter().enumerate() {
@@ -95,6 +107,12 @@ impl Settings {
             .and_then(|_| std::fs::rename(tmp, &self.file))
             .is_ok()
             && profiles_saved
+    }
+    pub(super) fn toggle_sticks(&mut self, app: &mut App) {
+        self.gta_sticks = !self.gta_sticks;
+        if !self.keep() {
+            app.say("CANNOT SAVE SETTINGS");
+        }
     }
     fn system(&self) -> Option<Console> {
         self.scope.checked_sub(1).map(|i| Console::ALL[i])
@@ -138,18 +156,18 @@ impl Settings {
         } else {
             "Set RTC".into()
         });
-        for (label, enabled) in [
-            ("Pokemon extras", self.extras),
-            ("GTA sticks", self.gta_sticks),
-            ("L1/L2 as A/B", self.left_ab),
-        ] {
-            lines.push(format!("{label}  {}", if enabled { "On" } else { "Off" }));
-        }
+        let switch = |enabled| if enabled { "On" } else { "Off" };
+        lines.push(format!("Pokemon extras  {}", switch(self.extras)));
+        lines.push(format!("GTA sticks  {}", switch(self.gta_sticks)));
+        lines.push(format!("Hold height  {}", HEIGHTS[self.hold_height].0));
+        lines.push(format!("L1/L2 as A/B  {}", switch(self.left_ab)));
         debug_assert_eq!(lines.len(), PANEL_ROWS);
         let footer = if footer == "CANNOT SAVE SETTINGS" {
             footer
         } else if self.row == GTA_STICKS_ROW {
-            "STICKS GTA / D-PAD GAME"
+            "L3 TOGGLE / D-PAD GAME"
+        } else if self.row == HEIGHT_ROW {
+            "WHEN GTA STICKS IS ON"
         } else if self.row == LEFT_AB_ROW {
             "L3 + L1 FOR ORIGINAL L"
         } else if self.row != SHELL + 1 {
@@ -228,6 +246,13 @@ impl Settings {
                     footer = "RESTART FOR PHONE TILE".into();
                 }
                 GTA_STICKS_ROW => self.gta_sticks = !reset && !self.gta_sticks,
+                HEIGHT_ROW => {
+                    self.hold_height = if reset {
+                        DEFAULT_HEIGHT
+                    } else {
+                        (self.hold_height as i32 + delta).rem_euclid(HEIGHTS.len() as i32) as usize
+                    };
+                }
                 LEFT_AB_ROW => self.left_ab = !reset && !self.left_ab,
                 row => {
                     let i = row - 1;
@@ -280,31 +305,75 @@ mod tests {
         }
         assert_eq!(prefs.system(), Some(Console::Gb));
         let panel = app.settings.as_ref().unwrap();
-        assert_eq!(panel.lines.len(), 11);
-        assert_eq!(panel.row, 10);
+        assert_eq!(panel.lines.len(), 12);
+        assert_eq!(panel.row, 11);
         assert_eq!(panel.lines[8], "Pokemon extras  On");
         assert_eq!(panel.lines[9], "GTA sticks  Off");
-        assert_eq!(panel.lines[10], "L1/L2 as A/B  On");
+        assert_eq!(panel.lines[10], "Hold height  High");
+        assert_eq!(panel.lines[11], "L1/L2 as A/B  On");
         assert!(panel.footer.contains("L3 + L1"));
         let saved = Settings::read(&data);
         assert!(saved.left_ab && !saved.gta_sticks);
 
-        for key in [UP, LEFT] {
+        for key in [UP, UP, LEFT] {
             prefs.turn(&mut app, &mut m, &mut keeper, key, false);
         }
         let saved = Settings::read(&data);
         assert!(saved.gta_sticks && saved.left_ab);
         assert!(saved.extras && !saved.world);
         assert_eq!(app.settings.as_ref().unwrap().lines[9], "GTA sticks  On");
+        assert!(app.settings.as_ref().unwrap().footer.contains("L3"));
 
         prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
         assert!(!prefs.gta_sticks && prefs.left_ab);
+        prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
         prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
         prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
         prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
         assert_eq!(app.settings.as_ref().unwrap().row, 0);
         let saved = Settings::read(&data);
         assert!(!saved.gta_sticks && !saved.left_ab);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn hold_height_cycles_to_eye_level_persists_and_resets() {
+        let data = crate::emu::tests::folder("win-hold-height");
+        std::fs::write(
+            data.join("settings.ini"),
+            "hold_height=unknown\ngta_sticks=1\nleft_ab=1\n",
+        )
+        .unwrap();
+        let mut app = App::new(data.clone());
+        let mut prefs = Settings::read(&data);
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        assert_eq!(prefs.hold_height, DEFAULT_HEIGHT);
+        prefs.open(&mut app);
+        for key in [RIGHT, UP, UP] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+        }
+        for (key, want) in [
+            (RIGHT, "Eye level"),
+            (RIGHT, "Original"),
+            (RIGHT, "Low"),
+            (RIGHT, "Medium"),
+            (RIGHT, "High"),
+            (RIGHT, "Eye level"),
+            (RIGHT, "Original"),
+            (LEFT, "Eye level"),
+        ] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+            let panel = app.settings.as_ref().unwrap();
+            assert_eq!(panel.row, HEIGHT_ROW);
+            assert_eq!(panel.lines[HEIGHT_ROW], format!("Hold height  {want}"));
+            assert!(panel.footer.contains("GTA STICKS"));
+            let saved = Settings::read(&data);
+            assert!(saved.gta_sticks && saved.left_ab);
+            assert_eq!(HEIGHTS[saved.hold_height].0, want);
+        }
+        prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
+        assert_eq!(Settings::read(&data).hold_height, DEFAULT_HEIGHT);
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -317,7 +386,7 @@ mod tests {
         let mut keeper = Keeper::new(data.clone());
         prefs.open(&mut app);
         std::fs::create_dir(data.join("settings.ini.tmp")).unwrap();
-        for _ in 0..2 {
+        for _ in 0..3 {
             prefs.turn(&mut app, &mut m, &mut keeper, UP, false);
             prefs.turn(&mut app, &mut m, &mut keeper, RIGHT, false);
             assert_eq!(

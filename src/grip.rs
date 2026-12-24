@@ -37,6 +37,15 @@ const SIZE: usize = 0x40 + 0x1C;
 /// From the eyes to the Game Boy (metres), and how far below straight ahead it is held (radians).
 const FAR: f32 = 0.32;
 const DOWN: f32 = 0.663;
+/// Angle below the eye line. Zero puts the centre of the shell at eye height.
+pub(crate) const HEIGHTS: [(&str, f32); 5] = [
+    ("Original", DOWN),
+    ("Low", 28.0_f32.to_radians()),
+    ("Medium", 19.0_f32.to_radians()),
+    ("High", 10.0_f32.to_radians()),
+    ("Eye level", 0.0),
+];
+pub(crate) const DEFAULT_HEIGHT: usize = 3;
 /// On a leaning motorbike or a slope the Game Boy is turned level again, by this much at most (radians).
 const LEAN: f32 = 0.6;
 /// ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS.
@@ -253,6 +262,8 @@ struct Live {
     part: f32,
     /// The eyes and the way the shoulders face, following smoothly.
     eye: Option<(V, [f32; 2])>,
+    /// Angle below eye level, shared by the shell, both wrists and the controls.
+    pitch: f32,
     /// How much each way to hold it counts.
     holds: [f32; HOLD_COUNT],
     /// Per side: how much each thumb pose counts in each hold, and how far the index finger is down.
@@ -266,7 +277,7 @@ impl Default for Live {
     fn default() -> Self {
         let mut rest = [0.0; POSES];
         rest[0] = 1.0;
-        Self { last: Instant::now(), part: 0.0, eye: None, holds: [1.0, 0.0, 0.0], thumbs: [[rest; HOLD_COUNT]; 2], index: [0.0; 2], shown: [0.0; 12] }
+        Self { last: Instant::now(), part: 0.0, eye: None, pitch: DOWN, holds: [1.0, 0.0, 0.0], thumbs: [[rest; HOLD_COUNT]; 2], index: [0.0; 2], shown: [0.0; 12] }
     }
 }
 
@@ -366,14 +377,28 @@ fn reach(shoulder: V, goal: V, (upper, fore): (f32, f32), out: f32) -> (M, M) {
 
 /// How the Game Boy is held by someone who faces `ahead`: its back away from the eyes, its lower edge level
 /// in the world, whose way up is `up`.
-fn held_level(ahead: [f32; 2], up: V) -> M {
-    let into = [ahead[0] * DOWN.cos(), ahead[1] * DOWN.cos(), -DOWN.sin()];
+fn held_level(ahead: [f32; 2], up: V, pitch: f32) -> M {
+    let into = [ahead[0] * pitch.cos(), ahead[1] * pitch.cos(), -pitch.sin()];
     let right = [ahead[1], -ahead[0], 0.0];
     let lift = cross(right, into);
     let level = cross(into, up);
     let lean = dot(level, lift).atan2(dot(level, right)).clamp(-LEAN, LEAN);
     let right = add(times(right, lean.cos()), times(lift, lean.sin()));
     [right, into, cross(right, into)]
+}
+
+impl Live {
+    /// Move along the same viewing arc as the screen turns. Interpolate before
+    /// solving either arm so that a held button stays under the thumb throughout.
+    fn aim(&mut self, eyes: V, ahead: [f32; 2], up: V, distance: f32, height: usize, change: f32) -> (M, V) {
+        let target = HEIGHTS[height].1;
+        self.pitch += (target - self.pitch) * change;
+        if (self.pitch - target).abs() < 1e-5 {
+            self.pitch = target;
+        }
+        let toy = held_level(ahead, up, self.pitch);
+        (toy, add(eyes, times(toy[1], distance)))
+    }
 }
 
 /// Three bones' turns and the hand's, in the character's space.
@@ -534,9 +559,13 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
     };
     live.eye = Some((eye, ahead));
     let k = 1.0 / rig.size;
-    let toy = held_level(ahead, UP.each_ref().map(|x| f32::from_bits(x.load(Ordering::Relaxed))));
+    let up = UP.each_ref().map(|x| f32::from_bits(x.load(Ordering::Relaxed)));
     let eyes = add(eye, times([ahead[0] * EYES[0], ahead[1] * EYES[0], EYES[1]], k));
-    let at = (toy, add(eyes, times(toy[1], FAR * k)));
+    #[cfg(windows)]
+    let height = crate::windows::hold_height();
+    #[cfg(not(windows))]
+    let height = 0;
+    let at = live.aim(eyes, ahead, up, FAR * k, height, change);
 
     // Which keys the fingers show.
     let now = DOWN_NOW.load(Ordering::Relaxed) | PRESSED.swap(0, Ordering::Relaxed);
@@ -965,15 +994,50 @@ mod tests {
     #[test]
     fn the_game_boy_is_level_on_a_leaning_bike() {
         let ahead = [0.6, 0.8];
-        let straight = held_level(ahead, [0.0, 0.0, 1.0]);
+        let straight = held_level(ahead, [0.0, 0.0, 1.0], DOWN);
         assert!(near(straight[0], [0.8, -0.6, 0.0], 1e-6) && straight[1][2] < -0.5 && straight[2][2] > 0.5);
         for up in [[0.1, 0.0, 1.0], [-0.2, 0.1, 0.9], [0.0, 0.3, 1.0]].map(unit) {
-            let toy = held_level(ahead, up);
+            let toy = held_level(ahead, up, DOWN);
             assert!(dot(toy[0], up).abs() < 1e-5, "{up:?}: not level");
             assert!(near(toy[1], straight[1], 1e-6) && near(cross(toy[0], toy[1]), toy[2], 1e-5), "{up:?}: turned away");
         }
         // Upside down it stays with the hands.
-        assert!(dot(held_level(ahead, [0.0, 0.0, -1.0])[0], straight[0]) > 0.8);
+        assert!(dot(held_level(ahead, [0.0, 0.0, -1.0], DOWN)[0], straight[0]) > 0.8);
+    }
+
+    #[test]
+    fn free_look_lifts_the_lcd_toward_eye_level_and_returns_to_the_original_grip() {
+        let mut live = Live::default();
+        let eyes = [0.12, -0.20, 0.63];
+        let ahead = [0.6, 0.8];
+        let up = unit([0.1, -0.2, 1.0]);
+        let normal = live.aim(eyes, ahead, up, FAR, 0, 1.0);
+        assert_eq!(normal.0, held_level(ahead, up, DOWN));
+        let mut prev = normal.1;
+        for height in [DEFAULT_HEIGHT, 0] {
+            for frame in 0..90 {
+                let (shell, at) = live.aim(eyes, ahead, up, FAR, height, 1.0 - (-1.0 / (60.0 * CHANGE)).exp());
+                let dz = at[2] - prev[2];
+                assert!(dz.abs() < 0.025 && if height > 0 { dz >= 0.0 } else { dz <= 0.0 });
+                if frame == 0 { assert!(dz.abs() > 0.01); }
+                assert!(near(sub(at, eyes), times(shell[1], FAR), 1e-6));
+                assert!(dot(shell[0], up).abs() < 1e-5);
+                prev = at;
+            }
+            if height > 0 {
+                assert!((0.14..0.145).contains(&(prev[2] - normal.1[2])));
+                assert!((0.05..0.06).contains(&(eyes[2] - prev[2])));
+            } else {
+                assert_eq!(prev, normal.1);
+            }
+        }
+        for height in 1..HEIGHTS.len() {
+            let (shell, at) = live.aim(eyes, ahead, up, FAR, height, 1.0);
+            assert!(at[2] > prev[2] && at[2] <= eyes[2]);
+            assert!(near(sub(at, eyes), times(shell[1], FAR), 1e-6));
+            prev = at;
+        }
+        assert_eq!(prev[2], eyes[2]);
     }
 
     #[test]
@@ -1063,7 +1127,8 @@ mod tests {
                     live.holds = [0.0; HOLD_COUNT];
                     live.holds[hold] = 1.0;
                     let mut corrected = false;
-                    for frame in 0..96 {
+                    live.pitch = DOWN;
+                    for frame in 0..96 * (HEIGHTS.len() + 1) {
                         let phase = frame as f32 * std::f32::consts::TAU / 48.0;
                         let (s, c) = phase.sin_cos();
                         // Shoulder swing, head bob and a delayed, turning aim. Exaggerate the
@@ -1072,8 +1137,19 @@ mod tests {
                         let bases = [base; 2];
                         let shoulders = rig.arms.each_ref().map(|a| a.shoulder(&base).1);
                         let yaw = 0.31 * c;
-                        let turn_to = held_level([yaw.sin(), yaw.cos()], unit([0.06 * s, 0.03 * c, 1.0]));
-                        let aim = (turn_to, [0.065 * c, 0.51 + 0.10 * s, 0.03 * c]);
+                        let ahead = [yaw.sin(), yaw.cos()];
+                        let up = unit([0.06 * s, 0.03 * c, 1.0]);
+                        let normal = [0.065 * c, 0.51 + 0.10 * s, 0.03 * c];
+                        let distance = FAR / rig.size;
+                        // Check one ordinary, reachable stride as well as a stretch to the arm limit.
+                        let eyes = if frame % 96 < 48 {
+                            sub(normal, times(held_level(ahead, up, DOWN)[1], distance))
+                        } else {
+                            add(base.1, [0.0, 0.025, 0.22])
+                        };
+                        // Raise through every setting and lower mid-stride, keeping the keys held.
+                        let height = (frame / 96) % HEIGHTS.len();
+                        let aim = live.aim(eyes, ahead, up, distance, height, 1.0 - (-1.0 / (60.0 * CHANGE)).exp());
                         let input = GripInput { hold, keys, quick: 1.0 - (-1.0 / (60.0 * PRESS)).exp(), carries };
                         let mut bones = [Bone::default(); 48];
                         pose_arms(&rig, &mut live, &bases, shoulders, aim, input, |slot, turn, place| {
@@ -1089,6 +1165,12 @@ mod tests {
                         });
                         let (shell, origin) = child(hands[carries], bones[rig.held[carries].slot]);
                         let centre = sub(origin, turn(&shell, times(ORIGIN, 1.0 / rig.size)));
+                        if frame % 96 >= 48 {
+                            assert!(near(centre, aim.1, 0.00005), "height {height} missed during a normal stride");
+                            if height == HEIGHTS.len() - 1 && frame % 96 == 95 {
+                                assert!((centre[2] - eyes[2]).abs() < 0.00005, "shell below eye level");
+                            }
+                        }
                         corrected |= !near(centre, aim.1, 0.001);
                         for side in 0..2 {
                             let a = &rig.arms[side];

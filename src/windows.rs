@@ -23,7 +23,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::{
     Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -35,6 +35,7 @@ static EXTRAS: AtomicBool = AtomicBool::new(false);
 static SONY_SESSION: AtomicU64 = AtomicU64::new(0);
 // A previous worker iteration cannot release input for a reopened handheld.
 static STICKS_SESSION: AtomicU64 = AtomicU64::new(0);
+static HOLD_HEIGHT: AtomicUsize = AtomicUsize::new(grip::DEFAULT_HEIGHT);
 const PAUSE_HUD: u64 = 4;
 static SHELL_ID: AtomicU32 = AtomicU32::new(0);
 // A new session never receives a stale frame or a late close from a previous one.
@@ -154,6 +155,14 @@ extern "C" fn gd_sony_active() -> i32 {
 extern "C" fn gd_gta_sticks() -> i32 {
     let session = SESSION.load(Acquire);
     i32::from(matches!(session & 255, 1 | 2) && STICKS_SESSION.load(Acquire) == session)
+}
+// The pose worker follows the live cartridge, including temporary returns to the menu.
+pub(crate) fn hold_height() -> usize {
+    if gd_gta_sticks() != 0 {
+        HOLD_HEIGHT.load(Relaxed)
+    } else {
+        0
+    }
 }
 #[unsafe(no_mangle)]
 extern "C" fn gd_close() {
@@ -278,6 +287,7 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                     dt,
                 );
                 let free = focus && gta_sticks(&app, &prefs);
+                HOLD_HEIGHT.store(prefs.hold_height, Relaxed);
                 STICKS_SESSION.store(if free { session } else { 0 }, Release);
                 grip::press(pad, keys);
                 world::KEYS.store(keys, Relaxed);
@@ -386,8 +396,8 @@ impl Controls {
         }
     }
 
-    // With aliases enabled a tap still zooms, but an L3 + L1 chord never
-    // does, even if the two buttons are released on different frames.
+    // Defer a click until release when L3 is also a modifier. An L3 + L1
+    // chord never clicks, even if the buttons come up on different frames.
     fn left_click(&mut self, aliases: bool, l3: bool, lb: bool) -> bool {
         let was_down = std::mem::replace(&mut self.l3_held, l3);
         let pressed = l3 && !was_down;
@@ -475,7 +485,6 @@ impl Controls {
         } else {
             self.close_since = None;
         }
-        let raw = &self.route_sticks(raw, gta_sticks(a, prefs));
         let hot = |vk| focused && !cfg!(test) && input::key(vk);
         let down = |bit| raw.pad.buttons & bit != 0;
         let menu = raw.menu() || hot(b'M') || down(pad::PAD_RIGHT_THUMB);
@@ -487,12 +496,21 @@ impl Controls {
         let l3 = down(pad::PAD_LEFT_THUMB);
         let lb = down(pad::PAD_LEFT_SHOULDER);
         let click = self.left_click(prefs.left_ab && playing(a), l3, lb);
-        let zoom = click || (g && !self.hotkey_g);
+        let in_game = playing(a) && !a.from_pause;
+        let zoom = (click && !in_game) || (g && !self.hotkey_g);
         let buttons = u16::from(menu)
             | (u16::from(options) << 1)
             | (u16::from(zoom) << 2)
             | (u16::from(raw.restore()) << 3);
         let pressed = buttons & !std::mem::replace(&mut self.special, buttons);
+        // A lost focus sample looks like a release. Only accept an intentional
+        // click in the same cartridge, and switch before reading either axis.
+        if !focused || !self.started || self.close_since.is_some() || pressed & 3 != 0 {
+            self.l3_pending = false;
+        } else if in_game && click {
+            prefs.toggle_sticks(a);
+        }
+        let raw = &self.route_sticks(raw, gta_sticks(a, prefs));
         let layout = |a: &App| {
             if a.settings.is_some() {
                 None
@@ -549,6 +567,7 @@ impl Controls {
             a.press(m, 1 << hits.trailing_zeros());
         }
         if before != (a.screen, a.settings.is_some()) {
+            self.l3_pending = false;
             self.swallow = self.bits(raw, a, prefs);
             self.again = keys::Again::default();
             bits = 0;
@@ -568,6 +587,71 @@ impl Controls {
 mod tests {
     use super::*;
     use std::{fs, os::windows::ffi::OsStrExt};
+
+    #[test]
+    fn l3_toggles_once_saves_and_ignores_chords_and_screen_changes() {
+        use crate::keys::tests::pad as sample;
+        use pad::{PAD_LEFT_SHOULDER as LB, PAD_LEFT_THUMB as L3, PAD_RIGHT_THUMB as R3};
+        let _one = emu::tests::alone();
+        let data = emu::tests::folder("win-l3");
+        let mut a = App::new(data.clone());
+        a.out = true;
+        a.screen = Screen::Playing;
+        a.system = Some(emu::System::Gba);
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        let mut prefs = settings::Settings::read(&data);
+        prefs.hold_height = grip::HEIGHTS.len() - 1;
+        for aliases in [false, true] {
+            prefs.left_ab = aliases;
+            let mut controls = Controls::default();
+            let mut z = 0.5;
+            let mut step = |a: &mut App, buttons, axis, focus| {
+                let mut raw = sample(0., 0., buttons);
+                raw.pad.left_y = axis;
+                raw.pad.right_y = axis;
+                let shown =
+                    controls.play(&raw, a, &mut m, &mut prefs, &mut keeper, focus, &mut z, 0.1);
+                (shown, z, prefs.gta_sticks)
+            };
+            // Entering with the stick already clicked cannot change the saved mode.
+            step(&mut a, L3, 0., true);
+            assert_eq!(step(&mut a, 0, 0., true), (0, 0.5, false));
+            for _ in 0..4 {
+                step(&mut a, L3, 0., true);
+            }
+            assert_eq!(step(&mut a, 0, 1., true), (0, 0.5, true));
+            let saved = settings::Settings::read(&data);
+            assert!(saved.gta_sticks);
+            assert_eq!(saved.left_ab, aliases);
+            assert_eq!(grip::HEIGHTS[saved.hold_height].0, "Eye level");
+            if aliases {
+                step(&mut a, L3, 1., true);
+                assert_eq!(step(&mut a, L3 | LB, 1., true), (emu::L2, 0.5, true));
+                assert_eq!(step(&mut a, LB, 1., true), (emu::L2, 0.5, true));
+                step(&mut a, 0, 1., true);
+                step(&mut a, L3, 1., true);
+                assert_eq!(step(&mut a, 0, 0., false), (0, 0.5, true));
+                step(&mut a, L3, 1., true);
+                step(&mut a, L3 | R3, 1., true);
+                assert_eq!(a.screen, Screen::Menu);
+                assert_eq!(step(&mut a, 0, 1., true), (0, 0.5, true));
+                step(&mut a, R3, 0., true);
+                assert_eq!(a.screen, Screen::Playing);
+                step(&mut a, 0, 0., true);
+            }
+            step(&mut a, L3, 1., true);
+            assert_eq!(step(&mut a, 0, 1., true), (0, 0.5, false));
+            assert!(!settings::Settings::read(&data).gta_sticks);
+            step(&mut a, 0, 0., true);
+            assert_eq!(step(&mut a, 0, 1., true).0, emu::UP);
+            a.from_pause = true;
+            step(&mut a, L3, 0., true);
+            assert_eq!(step(&mut a, 0, 0., true), (0, 0.75, false));
+            a.from_pause = false;
+        }
+        fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn walking_keeps_the_dpad_and_face_keys_and_does_not_scroll_on_return() {
@@ -892,6 +976,7 @@ mod tests {
         for mode in [2, 1, 3, 4, 2] {
             assert_eq!(gd_open(mode), 1);
             assert_eq!(gd_gta_sticks(), 0);
+            assert_eq!(hold_height(), 0);
             assert_eq!(gd_open(1), 0);
             assert_eq!(gd_active(), 1);
             let start = Instant::now();
@@ -916,6 +1001,7 @@ mod tests {
             STICKS_SESSION.store(SESSION.load(Acquire), Release);
             gd_close();
             assert_eq!(gd_gta_sticks(), 0);
+            assert_eq!(hold_height(), 0);
             assert_eq!(gd_active(), 0);
             assert_eq!(unsafe { gd_frame(pixels.as_mut_ptr(), BYTES, 0) }, 0);
         }

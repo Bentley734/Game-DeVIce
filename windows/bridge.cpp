@@ -599,7 +599,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!vise_host_compatible(host) || !info || !host->register_tick ||
         !host->unregister_tick || !host->invoke_native) return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, VIEW("Game DeVIce"),
-             VIEW("0.5.1-r12"), VIEW("StrawberryEggRoll / Bentley734")};
+             VIEW("0.5.1-r12.1"), VIEW("StrawberryEggRoll / Bentley734")};
     static wchar_t path[32768];
     if (!data_path(path)) return VISE_ERR_INTERNAL;
     api = host;
@@ -625,7 +625,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         log("VISE overlay unavailable, using native HUD");
     }
     shortcut_was_down = shortcut_down();
-    log("initialized 0.5.1-r12", tile_count);
+    log("initialized 0.5.1-r12.1", tile_count);
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {

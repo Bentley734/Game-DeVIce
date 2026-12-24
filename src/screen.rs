@@ -90,9 +90,9 @@ impl Lcd {
             self.fill(0, 0, DOTS_W, DOTS_H, BACK);
             self.centred(5, &panel.title, HOT);
             self.fill(6, 15, 148, 1, TEXT);
-            // Eleven 7-dot labels fit between the title rule and the footer.
+            // Twelve 7-dot labels fit between the title rule and the footer.
             for (i, row) in panel.lines.iter().enumerate() {
-                let y = 20 + i as i32 * 10;
+                let y = 20 + i as i32 * 9;
                 if i == panel.row { self.fill(2, y - 1, DOTS_W - 4, 9, [52, 70, 56]); }
                 self.text(5, y, &clip(row, 25), if i == panel.row { HOT } else { TEXT });
             }
@@ -191,7 +191,7 @@ mod tests {
             let stride = WIDTH as usize * K as usize * 4;
             lcd.rgba[start * stride..end * stride].chunks_exact(4)
         };
-        assert!(rows(119, 128).any(|px| px[..3] == HOT));
+        assert!(rows(119, 126).any(|px| px[..3] == HOT));
         assert!(rows(128, 132).all(|px| px[..3] == BACK));
         assert!(rows(132, 139).any(|px| px[..3] == HOT));
         std::fs::remove_dir_all(data).unwrap();

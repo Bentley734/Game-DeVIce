@@ -71,23 +71,14 @@ struct World {
     decltype(&remove_hook) unhook;
     decltype(&sync_geometry) sync;
 };
-extern "C" void gd_world_tick(const World*,uint64_t,uint64_t);
-extern "C" void gd_world(Host api,uint64_t lo,uint64_t hi) {
-    static std::atomic<bool> warned{false};
-    static thread_local const char *last_status = nullptr;
-    if(!lo && !hi) {
-        warned.store(false);
-        last_status = nullptr;
-        gd_world_tick(nullptr,0,0);
-        return;
-    }
+static std::atomic<bool> warned{false};
+static bool verified_host(Host api, World& h) {
     vise_target_image_info_v1 t{};
     t.size=sizeof(t);
     const bool known=api && api->target_image && api->target_image(api->ctx,&t)==VISE_OK;
     if(!known || !api->invoke_native ||
         !t.build.data || t.build.len!=7 || std::memcmp(t.build.data,"1.0.2.1",7) ||
         !t.base_address || t.image_size!=184995840 || t.coff_timestamp!=0x6AF783D4) {
-        gd_world_tick(nullptr,0,0);
         if(api && !warned.exchange(true)) {
             char line[192];
             if(!known || !api->invoke_native) {
@@ -101,9 +92,32 @@ extern "C" void gd_world(Host api,uint64_t lo,uint64_t hi) {
             }
             log_line(api,1,line,std::strlen(line));
         }
+        return false;
+    }
+    h = {api,t.base_address,t.image_size,native,copy,routine,guarded,log_line,install,remove_hook,sync_geometry};
+    return true;
+}
+
+extern "C" int gd_world_matches(const World*,uint64_t,uint64_t,uint64_t);
+extern "C" int gd_handset_matches(Host api,uint64_t lo,uint64_t hi,uint64_t model) {
+    World h{};
+    return verified_host(api,h) && gd_world_matches(&h,lo,hi,model);
+}
+
+extern "C" void gd_world_tick(const World*,uint64_t,uint64_t);
+extern "C" void gd_world(Host api,uint64_t lo,uint64_t hi) {
+    static thread_local const char *last_status = nullptr;
+    World h{};
+    if(!lo && !hi) {
+        warned.store(false);
+        last_status = nullptr;
+        gd_world_tick(nullptr,0,0);
         return;
     }
-    const World h{api,t.base_address,t.image_size,native,copy,routine,guarded,log_line,install,remove_hook,sync_geometry};
+    if(!verified_host(api,h)) {
+        gd_world_tick(nullptr,0,0);
+        return;
+    }
     const auto previous = gd_streamed::status();
     gd_world_tick(&h,lo,hi);
     const auto status = gd_streamed::status();

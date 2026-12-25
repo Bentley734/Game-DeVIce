@@ -1,14 +1,16 @@
 # Game DeVIce + Digamma for Windows
 
-Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
+Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports Vodka Continued 1.0.2, VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
 
-**[Download the Windows installer · 0.5.1-r15](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15/Game-DeVIce-0.5.1-r15-Setup.exe)** · [Release notes, ZIPs and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r15) · [Installation, controls and saves](WINDOWS.md)
+**[Download the Windows installer · 0.5.1-r15.1](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15.1/Game-DeVIce-0.5.1-r15.1-Setup.exe)** · [Release notes, ZIPs and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r15.1) · [Installation, controls and saves](WINDOWS.md)
 
-**Seeing a mismatched rim on LMB?** Run setup r15 with **Full 3D model** selected. On **Review**, check **Apply LMB shell fix (32 slots)** and choose **Update** for r14 or r14.1, or **Repair** for r15. [Check compatibility and learn how to undo the fix](WINDOWS.md#lmb-shell-fix).
+**Using Vodka Continued?** Choose **Vodka Continued** and leave **Full 3D model** selected. Setup looks for `vodka-continued.exe` and keeps your current runner, including Vicki builds. [See the compatibility notes](WINDOWS.md#vodka-continued).
+
+**Seeing a mismatched rim on LMB?** Run setup r15.1 with **Full 3D model** selected. On **Review**, check **Apply LMB shell fix (32 slots)** and choose **Update** for older versions, or **Repair** for r15.1. [Check compatibility and learn how to undo the fix](WINDOWS.md#lmb-shell-fix).
 
 One plugin installs **Game Boy Color** for the in-hand 3D model and **Digamma** for [Bentley734’s original phone player](https://github.com/Bentley734/Digamma-PC). Use either app to play the same cartridge. Put the handheld away or leave Digamma before opening the other. In Digamma choose **Quick Resume** to pick up the shared checkpoint.
 
-1. Close the game. Run the installer and choose VODKA or LMB. Setup checks for VISE and uses the launcher’s saved game folder to prepare the [full 3D model](WINDOWS.md#full-3d-model) automatically. It reuses a verified model if one is already installed.
+1. Close the game. Run the installer and choose **Vodka Continued**, **VODKA** or **LMB**. Setup checks for VISE and uses the launcher’s saved game folder to prepare the [full 3D model](WINDOWS.md#full-3d-model) automatically. It reuses a verified model if one is already installed.
 2. Review the changes and install. If setup cannot find the game, use **Game folder…** or **Screen file…**, or continue with **Standard display**. You can add the full model later.
 3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** or **Digamma** on iFruit. For another page, press and release Down on the bottom row. Press **Ctrl+Shift+G** for the HUD.
 

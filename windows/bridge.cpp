@@ -29,6 +29,7 @@ uint64_t gd_frame(unsigned char* rgba, size_t capacity, uint64_t last);
 int gd_icon(unsigned char* rgba, size_t capacity);
 int gd_pc_icon(unsigned char* rgba, size_t capacity);
 int gd_digamma_icon(unsigned char* rgba, size_t capacity);
+int gd_handset_matches(const vise_host_api_v1* api, uint64_t lo, uint64_t hi, uint64_t model);
 void gd_world(const vise_host_api_v1* api, uint64_t phone_lo, uint64_t phone_hi);
 extern IMAGE_DOS_HEADER __ImageBase;
 }
@@ -221,15 +222,15 @@ uint32_t float_bits(float v);
 // player's phone model. A spatial match alone never authorizes a screen swap.
 struct Handset {
     Entity player{}, previous{};
-    uint64_t verified_model = 0, search_at = 0;
+    uint64_t verified_model = 0, search_at = 0, verify_at = 0;
     bool waiting = false, recovered = false;
 
     void begin() {
-        search_at = 0;
+        search_at = verify_at = 0;
         waiting = recovered = false;
     }
-    static uint64_t model_of(Entity object) {
-        return object ? call(0x6DEF2C9A2589560CULL, {object.lo, object.hi}).lo : 0;
+    static Entity model_of(Entity object) {
+        return object ? call(0x6DEF2C9A2589560CULL, {object.lo, object.hi}) : Entity{};
     }
     static bool matches(uint64_t actual, uint64_t expected) {
         // Some hosts return only the low word of the phone model.
@@ -239,7 +240,7 @@ struct Handset {
     }
     static bool attached(Entity obj, Entity ped, uint64_t model) {
         if (!obj || !value(0xD1F0E9882BD42914ULL, {obj.lo, obj.hi}) ||
-            !matches(model_of(obj), model)) return false;
+            !matches(model_of(obj).lo, model)) return false;
         if (!value(0x6B68FAC1EAB5C3ADULL, {obj.lo, obj.hi, ped.lo, ped.hi})) {
             // Some grips have an intermediate object. Never follow another
             // character or use a nearby model without a link to this player.
@@ -254,6 +255,7 @@ struct Handset {
     Entity found(Entity obj, uint64_t model, const char* path = nullptr) {
         previous = obj;
         verified_model = model;
+        verify_at = 0;
         if (path && !recovered) { log(path, active_mode); recovered = true; }
         else if (waiting) log("handset reacquired", active_mode);
         waiting = false;
@@ -266,21 +268,35 @@ struct Handset {
         }
         const auto requested = call(0xC9C4698B309482AEULL, {ped.lo, ped.hi});
         const auto expected = requested.lo ? requested.lo : verified_model;
-        uint64_t right = 0, left = 0, held = 0;
+        Entity right{}, left{}, held{};
         Entity r{}, l{}, item{};
         if (expected) {
             r = call(0x562E4C2A72A20A2FULL, {ped.lo, ped.hi});
             right = model_of(r);
-            if (matches(right, expected)) return found(r, right);
+            if (matches(right.lo, expected)) return found(r, right.lo);
             l = call(0xECDA45FE2912BC38ULL, {ped.lo, ped.hi});
             left = model_of(l);
-            if (matches(left, expected)) return found(l, left);
+            if (matches(left.lo, expected)) return found(l, left.lo);
             if (active_mode == phone_mode) {
                 // Some animations expose the held item through the ped task
                 // rather than a left/right slot. Check the model here too.
                 item = call(0x4B9A8E71926063E3ULL, {ped.lo, ped.hi});
                 held = model_of(item);
-                if (matches(held, expected)) return found(item, held, "handset found via held item");
+                if (matches(held.lo, expected)) return found(item, held.lo, "handset found via held item");
+                // Continued can return a live hand GUID but zero from GET_ENTITY_MODEL.
+                // Require a fresh full key from this player, a reverse GUID match
+                // and a usable display. Never use this path for a nearby object.
+                if (now >= verify_at && requested.lo > UINT32_MAX) {
+                    for (auto obj : {r, l, item}) {
+                        if (!obj || (obj == r && (!right.ok || right.lo)) ||
+                            (obj == l && (!left.ok || left.lo)) ||
+                            (obj == item && (!held.ok || held.lo))) continue;
+                        verify_at = now + 250;
+                        if (gd_handset_matches(api, obj.lo, obj.hi, requested.lo) &&
+                            static_cast<int32_t>(value(0x05DB53CE80F94EE6ULL, {obj.lo, obj.hi, 0})) > 0)
+                            return found(obj, requested.lo, "handset verified via hand GUID and archetype");
+                    }
+                }
                 const auto model = matches(verified_model, expected) && verified_model > UINT32_MAX
                     ? verified_model : expected;
                 if (attached(previous, ped, model))
@@ -302,12 +318,12 @@ struct Handset {
         if (!waiting) {
             char detail[148];
             const char* why = !requested.ok ? "model query failed" : !expected ? "no phone model" :
-                (right || left || held) ? "model mismatch" : (r || l || item) ?
+                (right.lo || left.lo || held.lo) ? "model mismatch" : (r || l || item) ?
                 "model unavailable" : "no held phone";
             auto status = [](Entity e) { return !e.ok ? '?' : e ? '+' : '-'; };
             std::snprintf(detail, sizeof detail,
                 "waiting: %s, phone=%llx right=%llx left=%llx held=%llx handles=%c%c%c",
-                why, expected, right, left, held, status(r), status(l), status(item));
+                why, expected, right.lo, left.lo, held.lo, status(r), status(l), status(item));
             log(detail, active_mode);
             waiting = true;
         }
@@ -780,7 +796,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!vise_host_compatible(host) || !info || !host->register_tick ||
         !host->unregister_tick || !host->invoke_native) return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, VIEW("Game DeVIce"),
-             VIEW("0.5.1-r15"), VIEW("StrawberryEggRoll / Bentley734")};
+             VIEW("0.5.1-r15.1"), VIEW("StrawberryEggRoll / Bentley734")};
     static wchar_t path[32768];
     if (!data_path(path)) return VISE_ERR_INTERNAL;
     api = host;
@@ -806,7 +822,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         log("VISE overlay unavailable, using native HUD");
     }
     shortcut_was_down = shortcut_down();
-    log("initialized 0.5.1-r15", tile_count);
+    log("initialized 0.5.1-r15.1", tile_count);
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {

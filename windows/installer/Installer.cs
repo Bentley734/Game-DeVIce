@@ -11,6 +11,8 @@ using System.Text;
 
 namespace GameDeviceSetup
 {
+    internal enum Launcher { Vodka, Continued, Lmb }
+
     // The manual ZIP never contains a core. LMB setup resources are handled separately.
     internal static class Package
     {
@@ -79,7 +81,7 @@ namespace GameDeviceSetup
         const string Library = Package.Data + @"\roms";
         const string Stream = @"mods\stream";
         internal readonly string Root;
-        internal readonly bool Vodka;
+        internal readonly Launcher Target;
         internal readonly LmbCore Core;
         internal bool Full, EnableLoader, ParkPlayer, AlreadyInstalled, Update;
         internal string MeshInfo, Backup;
@@ -272,23 +274,58 @@ namespace GameDeviceSetup
             return text.ToString();
         }
 
-        internal static string DefaultRoot(bool vodka)
+        internal static string DefaultRoot(Launcher target)
         {
-            if (vodka)
+            if (target != Launcher.Lmb)
             {
-                string configured = GamePaths.VodkaRoot();
+                string configured = GamePaths.VodkaRoot(target);
                 if (configured != null) return configured;
             }
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                vodka ? "VODKA" : @"larp-more-better\bin");
+                target == Launcher.Continued ? "vodka-continued" :
+                target == Launcher.Vodka ? "VODKA" : @"larp-more-better\bin");
         }
 
-        internal static bool LooksLike(string root, bool vodka)
+        static readonly string[] VodkaNames = { "vodka.exe", "vodka-vicki-0.9.2.exe", "vodka-vicki.exe" };
+        static readonly string[] ContinuedNames = { "vodka-continued.exe" };
+        static readonly string[] LmbNames = { "larp.exe", "larp-znver5.exe" };
+
+        static string[] Runners(Launcher target)
+        {
+            switch (target)
+            {
+                case Launcher.Vodka: return VodkaNames;
+                case Launcher.Continued: return ContinuedNames;
+                case Launcher.Lmb: return LmbNames;
+                default: throw new ArgumentOutOfRangeException("target");
+            }
+        }
+
+        internal static bool IsRunner(string name, Launcher target)
+        {
+            return Runners(target).Contains(name, StringComparer.OrdinalIgnoreCase);
+        }
+
+        internal static bool LooksLike(string root, Launcher target)
         {
             if (String.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return false;
-            string[] names = vodka ? new[] { "vodka.exe", "vodka-vicki-0.9.2.exe", "vodka-vicki.exe" }
-                                   : new[] { "larp.exe", "larp-znver5.exe" };
-            return names.Any(name => File.Exists(Path.Combine(root, name)));
+            return Runners(target).Any(name => File.Exists(Path.Combine(root, name)));
+        }
+
+        // A migrated install may leave the old executable behind without VISE.
+        // Prefer a usable install, then a detected runner, then the original default.
+        internal static Launcher Preferred(string[] homes)
+        {
+            Launcher? first = null;
+            foreach (var target in new[] { Launcher.Continued, Launcher.Vodka, Launcher.Lmb })
+            {
+                string root = homes[(int)target];
+                if (!LooksLike(root, target)) continue;
+                if (!first.HasValue) first = target;
+                if (File.Exists(Path.Combine(root, "vise_core.dll")) && Directory.Exists(Path.Combine(root, "plugins")))
+                    return target;
+            }
+            return first ?? Launcher.Vodka;
         }
 
         static void Require(bool ok, string message)
@@ -332,7 +369,7 @@ namespace GameDeviceSetup
                 string name;
                 try { name = p.ProcessName.ToLowerInvariant(); }
                 catch (InvalidOperationException) { continue; }
-                if (!(name == "vodka" || name.StartsWith("vodka-vicki", StringComparison.Ordinal) ||
+                if (!(name == "vodka" || name == "vodka-continued" || name.StartsWith("vodka-vicki", StringComparison.Ordinal) ||
                     name == "larp" || name == "larp-znver5" || name == "digamma" || name == "game_scarlett_master")) continue;
                 try
                 {
@@ -440,7 +477,7 @@ namespace GameDeviceSetup
                 if (donor != null) mesh = ReadMesh(donor);
                 else
                 {
-                    gameSource = selectedGame ?? GamePaths.Lookup(Root, Vodka);
+                    gameSource = selectedGame ?? GamePaths.Lookup(Root, Target);
                     if (gameSource == null)
                     {
                         MeshInfo = "Standard display. Setup couldn’t find your game. Go back and choose Game folder for the full 3D model.";
@@ -469,21 +506,23 @@ namespace GameDeviceSetup
                 "Build the full 3D model from your verified game files. The game archive stays unchanged.";
         }
 
-        internal Installer(string root, bool vodka, string model)
-            : this(root, vodka, model, null, true) { }
+        internal Installer(string root, Launcher target, string model)
+            : this(root, target, model, null, true) { }
 
-        internal Installer(string root, bool vodka, string model, string gameDir, bool autoDetect)
+        internal Installer(string root, Launcher target, string model, string gameDir, bool autoDetect)
         {
             Require(!String.IsNullOrWhiteSpace(root), "Choose the launcher folder first.");
             Root = Path.GetFullPath(root).TrimEnd('\\');
             Require(Root.Length > 3 && !Root.StartsWith(@"\\",StringComparison.Ordinal), "Choose a local launcher folder.");
             CheckPath(Root);
-            Vodka = vodka;
+            Target = target;
             donor = model;
             selectedGame = gameDir;
             automatic = autoDetect;
-            Require(LooksLike(Root, vodka), vodka ? "Choose the VODKA folder containing vodka.exe or vodka-vicki-0.9.2.exe."
-                                               : "Choose the LMB bin folder containing larp.exe or larp-znver5.exe.");
+            Require(LooksLike(Root, target), target == Launcher.Continued ?
+                "Choose the Vodka Continued folder containing vodka-continued.exe." : target == Launcher.Vodka ?
+                "Choose the VODKA folder containing vodka.exe or vodka-vicki-0.9.2.exe." :
+                "Choose the LMB bin folder containing larp.exe or larp-znver5.exe.");
             Require(File.Exists(At("vise_core.dll")) && Directory.Exists(At("plugins")),
                 "Install VISE in this launcher first. Setup needs vise_core.dll and the plugins folder.");
             CheckStopped(Root);
@@ -582,7 +621,7 @@ namespace GameDeviceSetup
         {
             CheckStopped(Root);
             // Recheck the same plan after the user reads the review screen.
-            var fresh = new Installer(Root, Vodka, donor, selectedGame, automatic);
+            var fresh = new Installer(Root, Target, donor, selectedGame, automatic);
             Require(!fixLmb || (Core.Available && fresh.Core.Original == Core.Original),
                 "The LMB core or loader is no longer eligible. Review the installation again.");
             Require(SameLibrary(fresh) && fresh.EnableLoader == EnableLoader && fresh.ParkPlayer == ParkPlayer &&

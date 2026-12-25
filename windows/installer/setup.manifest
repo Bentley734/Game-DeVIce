@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="GameDeviceSetup" version="0.5.1.20" processorArchitecture="amd64" />
+  <assemblyIdentity type="win32" name="GameDeviceSetup" version="0.5.1.21" processorArchitecture="amd64" />
   <description>Game DeVIce Setup for Game Boy Color and Digamma</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

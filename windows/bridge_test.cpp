@@ -18,6 +18,9 @@ uint32_t destination = 1, pending_bind;
 int hud_sprites;
 bool dead, prop = true, home = true, pause_active, load_fails, no_picture_slots;
 bool ped_item, near_item, attached_to_player, phone_ready;
+bool in_right, direct_match, model_call_failed;
+int direct_checks;
+constexpr uint64_t full_phone = 0xf16c7bad368c5adeULL;
 bool via_parent, other_player, request_hud, hold_frame;
 int player_opens;
 uint64_t phone_model = 19, item_model = 19;
@@ -48,9 +51,11 @@ vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
         c->returns[0] = dead;
         break;
     case 0xC9C4698B309482AEULL: c->returns[0] = phone_model; break;
-    case 0x562E4C2A72A20A2FULL: break; // Deliberately use the left hand.
+    case 0x562E4C2A72A20A2FULL:
+        if (prop && in_right) { c->returns[0] = 21; c->returns[1] = 22; }
+        break;
     case 0xECDA45FE2912BC38ULL:
-        if (prop) { c->returns[0] = 21; c->returns[1] = 22; }
+        if (prop && !in_right) { c->returns[0] = 21; c->returns[1] = 22; }
         break;
     case 0x4B9A8E71926063E3ULL:
         assert(c->arg_count == 2 && c->args[0] == 12 && c->args[1] == 13);
@@ -61,7 +66,8 @@ vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
         c->returns[0] = 99; c->returns[1] = 77; break;
     case 0xB6C9BC961EBC05DDULL:
         assert(c->arg_count == 6 && c->args[0] == 99 && c->args[1] == 77);
-        assert(c->args[2] == float_bits(2.5f) && c->args[3] == 19 && !c->args[4] && !c->args[5]);
+        assert(c->args[2] == float_bits(2.5f) && !c->args[4] && !c->args[5]);
+        assert(c->args[3] == 19 || c->args[3] == full_phone);
         ++nearby_checks;
         if (near_item) { c->returns[0] = 21; c->returns[1] = 22; }
         break;
@@ -80,7 +86,9 @@ vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
     case 0x5C8A0210F5D85AB9ULL:
         assert(c->arg_count == 2 && c->args[0] == 71 && c->args[1] == 72);
         c->returns[0] = 1; break;
-    case 0x6DEF2C9A2589560CULL: c->returns[0] = item_model; break;
+    case 0x6DEF2C9A2589560CULL:
+        if (model_call_failed) return VISE_ERR_UNAVAILABLE;
+        c->returns[0] = item_model; break;
     case 0xD1F0E9882BD42914ULL: c->returns[0] = 1; break;
     case 0x1C97BB4B57671734ULL:
         assert(c->args[0] == 512 && c->args[1] == 1024 && c->args[2] == 28);
@@ -253,6 +261,12 @@ extern "C" int gd_digamma_icon(unsigned char* rgba, size_t n) {
 }
 extern "C" int gd_pc_icon(unsigned char* rgba, size_t n) {
     assert(n == 128 * 128 * 4); rgba[0] = 6; return 1;
+}
+extern "C" int gd_handset_matches(const vise_host_api_v1* host, uint64_t lo, uint64_t hi, uint64_t model) {
+    assert(host == api && running == 1 && (prop || ped_item));
+    assert(lo == 21 && hi == 22 && model == full_phone && !item_model && !model_call_failed);
+    ++direct_checks;
+    return direct_match;
 }
 extern "C" void gd_world(const vise_host_api_v1* host, uint64_t lo, uint64_t hi) {
     assert(host == api);
@@ -459,6 +473,37 @@ int main() {
     other_player = true; step(); assert(!phone_ready && display == 92);
     via_parent = other_player = near_item = false;
     finish(test_time); step(510);
+
+    // Continued: the right hand has a GUID, but GET_ENTITY_MODEL returns
+    // zero. Never touch the display without both a full key and confirmation.
+    handset = {};
+    prop = in_right = true;
+    item_model = 0;
+    selected = 100; step();
+    assert(!direct_checks && !phone_ready && display == 92); // truncated key
+    phone_model = full_phone;
+    model_call_failed = true; step();
+    model_call_failed = false; item_model = full_phone ^ (1ull << 40); step();
+    assert(!direct_checks && !phone_ready && display == 92);
+    item_model = 0;
+    step(); step(50);
+    assert(direct_checks == 1 && !phone_ready && display == 92);
+    direct_match = true;
+    step(250); step(); step();
+    assert(phone_ready && display == 44 && !recovery_hud && direct_checks == 4);
+    // Verify every tick. Loss of the GUID must detach the restored phone.
+    direct_match = false; step();
+    assert(!phone_ready && display == 92);
+    const auto checked = direct_checks;
+    prop = false; near_item = true; attached_to_player = true; step(1300);
+    assert(direct_checks == checked && !phone_ready && recovery_hud);
+    near_item = attached_to_player = false;
+    direct_match = ped_item = true;
+    step(); step(); step();
+    assert(phone_ready && display == 44 && !recovery_hud);
+    finish(test_time); step(510);
+    in_right = direct_match = ped_item = false;
+    item_model = phone_model = 19;
 
     // Reproduce four consecutive tile launches without a phone in either
     // hand. Do not start playback on a stale frame or a staged canvas.

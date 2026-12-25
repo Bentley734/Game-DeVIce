@@ -15,6 +15,18 @@ int calls;
 Windows got{};
 uintptr_t submitted;
 size_t length;
+uintptr_t checked_title;
+int preflights, uploads;
+bool accept;
+int WINAPI continued_test(uintptr_t title, uintptr_t p, size_t len, uint32_t upload) {
+    checked_title = title;
+    submitted = p;
+    length = len;
+    if (upload == 0) ++preflights;
+    else if (upload == 1) ++uploads;
+    else return 0;
+    return accept ? 1 : 0;
+}
 void WINAPI record(const Windows *windows, uintptr_t p, size_t len) {
     ++calls;
     got = *windows;
@@ -78,6 +90,25 @@ int fixture() {
     CHECK(submit(copy, base + 128, limit, true, record));
     CHECK(calls == 1 && submitted == base + 128 && length == limit);
     CHECK(got.cpu == base && got.size == size && got.gpu == base);
+    // Continued's explicit API replaces the private callback only for
+    // participating hosts. Unsupported ranges never reach either stage.
+    const auto title = first - pager;
+    CHECK(!continued(nullptr, title, base, 16, false));
+    CHECK(!continued(continued_test, UINTPTR_MAX, base, 16, false));
+    CHECK(!continued(continued_test, title, base + size - 8, 8, true));
+    CHECK(!continued(continued_test, title, base, 0, true));
+    CHECK(!continued(continued_test, title, base, limit + 1, false));
+    CHECK(!preflights && !uploads);
+    CHECK(!continued(continued_test, title, base, 8, false));
+    CHECK(preflights == 1 && !uploads);
+    accept = true;
+    CHECK(continued(continued_test, title, base + 128, limit, false));
+    CHECK(preflights == 2 && !uploads);
+    CHECK(continued(continued_test, title, base + 128, limit, true));
+    CHECK(checked_title == title && submitted == base + 128 && length == limit);
+    CHECK(preflights == 2 && uploads == 1 && calls == 1);
+    accept = false;
+    CHECK(!continued(continued_test, title, base + 128, limit, true));
     CHECK(VirtualFree(arena, 0, MEM_RELEASE));
     std::puts("Geometry preflight, bounds, unknown host and simulated upload passed.");
     return 0;
@@ -86,7 +117,7 @@ int fixture() {
 int disk(const wchar_t *path) {
     const auto *b = identify(path);
     CHECK(b);
-    // Read as data. The three verified PE layouts all put .text at RVA
+    // Read as data. The verified PE layouts all put .text at RVA
     // 0x1000, file offset 0x400. The routine contains no base relocations.
     const DWORD raw = b->routine - 0x1000 + 0x400;
     CHECK(raw + b->bytes <= b->file_size);

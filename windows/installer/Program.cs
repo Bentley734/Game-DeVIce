@@ -10,11 +10,11 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Game DeVIce + Digamma Setup")]
 [assembly: AssemblyProduct("Game DeVIce + Digamma for Windows")]
-[assembly: AssemblyDescription("Game Boy Color and Digamma for VODKA and LMB")]
+[assembly: AssemblyDescription("Game Boy Color and Digamma for VODKA, Vodka Continued and LMB")]
 [assembly: AssemblyCompany("Bentley734")]
-[assembly: AssemblyVersion("0.5.1.20")]
-[assembly: AssemblyFileVersion("0.5.1.20")]
-[assembly: AssemblyInformationalVersion("0.5.1-r15")]
+[assembly: AssemblyVersion("0.5.1.21")]
+[assembly: AssemblyFileVersion("0.5.1.21")]
+[assembly: AssemblyInformationalVersion("0.5.1-r15.1")]
 
 namespace GameDeviceSetup
 {
@@ -104,13 +104,15 @@ namespace GameDeviceSetup
         readonly Font small, copy, strong, big;
         readonly Panel pane;
         readonly Label progress, heading;
-        bool vodka;
+        Launcher target;
         bool automatic = true;
         string root, model, gameDir;
         Installer plan;
         CheckBox lmbFix;
         TextBox destination;
-        string[] homes = { Installer.DefaultRoot(true), Installer.DefaultRoot(false) };
+        static readonly string[] Names = { "VODKA", "Vodka Continued", "LMB" };
+        readonly string[] homes = { Installer.DefaultRoot(Launcher.Vodka),
+            Installer.DefaultRoot(Launcher.Continued), Installer.DefaultRoot(Launcher.Lmb) };
 
         int S(int n) { return (int)Math.Round(n * scale); }
         Rectangle Box(int x,int y,int w,int h) { return new Rectangle(S(x),S(y),S(w),S(h)); }
@@ -121,7 +123,7 @@ namespace GameDeviceSetup
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            Text = "Game DeVIce + Digamma Setup  r15";
+            Text = "Game DeVIce + Digamma Setup  r15.1";
             BackColor = Dark;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var space = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -138,8 +140,8 @@ namespace GameDeviceSetup
             heading = LabelAt(this,"",734,52,402,44,big,Color.White);
             pane = new Panel { Bounds = Box(736,106,376,400), BackColor = Dark };
             Controls.Add(pane);
-            vodka = Installer.LooksLike(homes[0],true) || !Installer.LooksLike(homes[1],false);
-            root = homes[vodka ? 0 : 1];
+            target = Installer.Preferred(homes);
+            root = homes[(int)target];
             Choose();
         }
 
@@ -176,24 +178,29 @@ namespace GameDeviceSetup
             progress.Text = step;
             heading.Text = title;
         }
-        void SelectLauncher(bool isVodka)
+        void SelectLauncher(Launcher selected)
         {
-            if (vodka == isVodka) return;
-            homes[vodka ? 0 : 1] = destination.Text;
-            vodka = isVodka;
+            if (target == selected) return;
+            homes[(int)target] = destination.Text;
+            target = selected;
             gameDir = model = null;
-            root = homes[vodka ? 0 : 1];
+            root = homes[(int)target];
             Choose();
+        }
+        void LauncherButton(Launcher option,int x,int width)
+        {
+            string label = Names[(int)option];
+            var button = ButtonAt(label,x,55,width,46,delegate { SelectLauncher(option); });
+            button.Selected = option == target;
+            button.AccessibleDescription = button.Selected ? "Selected" : "Select " + label;
         }
         void Choose()
         {
             Page("01   /   03      SETUP","Choose your launcher");
             Note("Close the game and Digamma first. Both phone apps need VISE in your chosen launcher.",0,44);
-            var a = ButtonAt("VODKA",0,55,183,46,delegate { SelectLauncher(true); });
-            var b = ButtonAt("LMB",193,55,183,46,delegate { SelectLauncher(false); });
-            a.Selected = vodka; b.Selected = !vodka;
-            a.AccessibleDescription = vodka ? "Selected" : "Select VODKA";
-            b.AccessibleDescription = vodka ? "Select LMB" : "Selected";
+            LauncherButton(Launcher.Vodka,0,96);
+            LauncherButton(Launcher.Continued,104,180);
+            LauncherButton(Launcher.Lmb,292,84);
             LabelAt(pane,"Launcher folder",0,113,376,26,strong,Color.White);
             var box = new Panel { Bounds = Box(0,144,278,37), BackColor = Color.FromArgb(42,37,54) };
             pane.Controls.Add(box);
@@ -236,7 +243,7 @@ namespace GameDeviceSetup
             root = destination.Text.Trim().Trim('"');
             using (var dialog = new FolderBrowserDialog {
                 Description = "Choose the game 1.0.2.1 folder containing levels.rpf and game_scarlett_master.exe.",
-                SelectedPath = gameDir ?? GamePaths.Lookup(root,vodka) ?? "", ShowNewFolderButton = false })
+                SelectedPath = gameDir ?? GamePaths.Lookup(root,target) ?? "", ShowNewFolderButton = false })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 try
@@ -270,7 +277,7 @@ namespace GameDeviceSetup
         {
             root = destination.Text.Trim().Trim('"');
             UseWaitCursor = true;
-            try { plan = new Installer(root,vodka,model,gameDir,automatic); }
+            try { plan = new Installer(root,target,model,gameDir,automatic); }
             catch (Exception ex) { Warn(ex); return; }
             finally { UseWaitCursor = false; }
             ShowPlan();
@@ -278,7 +285,7 @@ namespace GameDeviceSetup
         internal void ShowPlan()
         {
             string verb = plan.AlreadyInstalled ? "Repair" : plan.Update ? "Update" : "Install";
-            Page("02   /   03      REVIEW",verb + " for " + (vodka ? "VODKA" : "LMB"));
+            Page("02   /   03      REVIEW",verb + " for " + Names[(int)target]);
             var path = LabelAt(pane,plan.Root,0,0,376,44,copy,Soft);
             path.AutoEllipsis = true;
             lmbFix = null;
@@ -294,9 +301,10 @@ namespace GameDeviceSetup
                 start = 90;
             }
             string summary = (plan.Core.Info.Length == 0 ? "" : plan.Core.Info + "\r\n\r\n") +
-                (plan.AlreadyInstalled ? "Verify GameDevice.asi r15 and repair missing files." :
-                plan.Update ? "Back up GameDevice.asi and update it to r15." : "Install GameDevice.asi r15 for both phone apps.") +
+                (plan.AlreadyInstalled ? "Verify GameDevice.asi r15.1 and repair missing files." :
+                plan.Update ? "Back up GameDevice.asi and update it to r15.1." : "Install GameDevice.asi r15.1 for both phone apps.") +
                 "\r\n" + plan.MeshInfo +
+                (target == Launcher.Continued ? "\r\nSetup keeps your current Vodka Continued executable." : "") +
                 (plan.EnableLoader ? "\r\nEnable the installed VISE stream loader for Game DeVIce only." : "") +
                 "\r\n\r\n" + plan.LibrarySummary(false);
             TextArea(pane,summary,0,start,376,331-start,copy);
@@ -322,7 +330,7 @@ namespace GameDeviceSetup
             string details = (fixedCore ? "LMB shell fix installed. Previous core saved in the backup below.\r\n\r\n" :
                 plan.Core.Available ? "Shared VISE core unchanged. Run setup again to add the optional shell fix.\r\n\r\n" : "") +
                 (plan.Full ? "Full 3D display files verified." : "Standard display installed.") +
-                " Launch " + (vodka ? "VODKA" : "LMB with Clean Session off") +
+                " Launch " + (target == Launcher.Lmb ? "LMB with Clean Session off" : Names[(int)target]) +
                 " and open Game Boy Color or Digamma on iFruit. Press Down on the bottom row for the next page." +
                 "\r\n\r\n" + plan.LibrarySummary(true) +
                 (plan.Backup == null ? "" : "\r\n\r\nPrevious files saved in\r\n" + plan.Backup);

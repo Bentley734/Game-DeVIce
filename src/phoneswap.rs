@@ -345,6 +345,20 @@ fn place_corners(raw: &mut [u8], [low, high]: [[f32; 3]; 2]) -> bool {
 
 /// The held phone's entity: an object-pool entry of model `key` whose handle is `handle`.
 pub fn find_entity(h: &Host, handle: (u64, u64), key: u64) -> Option<usize> {
+    lookup_entity(h, handle, key, true)
+}
+
+/// Recheck a GUID the player currently holds when the model native reports
+/// zero. This can run each frame, so never enumerate the object pool here.
+#[cfg(windows)]
+pub fn direct_handset(h: &Host, handle: (u64, u64), key: u64) -> Option<usize> {
+    if handle == (0, 0) || key <= u32::MAX as u64 {
+        return None;
+    }
+    lookup_entity(h, handle, key, false)
+}
+
+fn lookup_entity(h: &Host, handle: (u64, u64), key: u64, scan_pool: bool) -> Option<usize> {
     let base = h.title_base();
     let mut b = [0u8; 16];
     if base == 0 || !h.memory().read(base + ENTITY_TO_GUID, &mut b) || b != ENTITY_TO_GUID_BYTES {
@@ -366,6 +380,7 @@ pub fn find_entity(h: &Host, handle: (u64, u64), key: u64) -> Option<usize> {
             }
         }
     }
+    if !scan_pool { return None; }
     let (storage, used) = pool(h, OBJECT_POOL, 0x110)?;
     for (i, _) in used.iter().enumerate().filter(|u| *u.1) {
         let e = storage + i * 0x110;

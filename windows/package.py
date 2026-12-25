@@ -128,7 +128,7 @@ def main():
     parser.add_argument('--checksums', action='store_true',
                         help='Hash the finished installer and both release ZIPs without rebuilding them.')
     args = parser.parse_args()
-    version = 'Game-DeVIce-0.5.1-r15'
+    version = 'Game-DeVIce-0.5.1-r15.1'
     name = version + '-VODKA-LMB'
     dest = Path('dist')
     dest.mkdir(exist_ok=True)

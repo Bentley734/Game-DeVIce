@@ -95,11 +95,17 @@ namespace GameDeviceSetup
                 "Package contains an extra player or player-specific files");
         }
 
-        static void Clean(bool vodka)
+        static string Runner(Launcher target)
         {
-            string root = Fixture(vodka ? "clean-v" : "clean-l", vodka ? "vodka.exe" : "larp.exe");
+            return target == Launcher.Lmb ? "larp.exe" : target == Launcher.Continued ?
+                "vodka-continued.exe" : "vodka.exe";
+        }
+
+        static void Clean(Launcher target)
+        {
+            string root = Fixture("clean-" + target, Runner(target));
             string initial = Snapshot(root);
-            var first = new Installer(root, vodka, null);
+            var first = new Installer(root, target, null);
             Check(!first.Full && !first.Update && !first.AlreadyInstalled && !first.EnableLoader &&
                 !first.ParkPlayer && first.ImportCount == 0 && initial == Snapshot(root), "Clean plan or dry run");
             first.Install();
@@ -107,7 +113,7 @@ namespace GameDeviceSetup
             Check(!File.Exists(first.At(Config)) && !File.Exists(first.At(Installer.ActiveLoader)) &&
                 !Directory.Exists(first.At(@"mods\stream")), "Standard install changed VFS");
             string installed = Snapshot(root);
-            var repeat = new Installer(root, vodka, null);
+            var repeat = new Installer(root, target, null);
             Check(repeat.AlreadyInstalled, "Same build not recognized");
             repeat.Install();
             Check(repeat.Backup == null && installed == Snapshot(root), "Repeat install changed files");
@@ -135,7 +141,7 @@ namespace GameDeviceSetup
             string root = Fixture("upgrade", "vodka-vicki-0.9.2.exe");
             Previous(root);
             string before = Snapshot(root);
-            var plan = new Installer(root, true, null);
+            var plan = new Installer(root, Launcher.Vodka, null);
             Check(plan.Update && !plan.AlreadyInstalled && plan.ParkPlayer && plan.ImportCount == 1 && !plan.EnableLoader &&
                 Snapshot(root) == before, "Unexpected upgrade plan");
             plan.Install();
@@ -154,7 +160,7 @@ namespace GameDeviceSetup
                         "Legacy files changed during parking " + record);
                 else if (record.Contains(":") && !payload.ContainsKey(record.Substring(1, record.IndexOf(':') - 1)))
                     Check(current.Contains(record), "Lost previous data " + record);
-            var repeat = new Installer(root, true, null);
+            var repeat = new Installer(root, Launcher.Vodka, null);
             Check(!repeat.ParkPlayer && repeat.ImportCount == 0 && repeat.Identical == 1,
                 "Already parked player should be left alone");
         }
@@ -181,7 +187,7 @@ namespace GameDeviceSetup
             using (var file = File.OpenWrite(Path.Combine(root, src + "large.bin"))) file.SetLength(33554433);
             Write(root, Parked + @"\Player.dll", "desktop");
             string originals = Snapshot(Path.Combine(root, Parked));
-            var plan = new Installer(root, false, null);
+            var plan = new Installer(root, Launcher.Lmb, null);
             Check(!plan.ParkPlayer && plan.ImportCount == games.Length && plan.Identical == 2 &&
                 plan.Skipped == 3 && plan.ConflictCount == 1 && plan.LibrarySummary(false).Contains("DIFFERENT.GBC"),
                 "Incomplete library review");
@@ -193,7 +199,7 @@ namespace GameDeviceSetup
                 File.ReadAllText(plan.At(dest + @"GBC\different.gbc")) == "keep" &&
                 File.ReadAllText(plan.At(dest + "existing.gb")) == "already present" &&
                 originals == Snapshot(plan.At(Parked)), "Import changed user data or copied extra files");
-            var repeat = new Installer(root, false, null);
+            var repeat = new Installer(root, Launcher.Lmb, null);
             string installed = Snapshot(root);
             repeat.Install();
             Check(repeat.ImportCount == 0 && repeat.Identical == games.Length + 2 && repeat.ConflictCount == 1 &&
@@ -212,14 +218,14 @@ namespace GameDeviceSetup
             byte[] png = { 137, 80, 78, 71, 13, 10, 26, 10, 0 };
             foreach (string name in new[] { "Pocket White", "keep" })
                 File.WriteAllBytes(Path.Combine(root, Parked, "skins", name + ".png"), png);
-            var plan = new Installer(root, true, null);
+            var plan = new Installer(root, Launcher.Vodka, null);
             Check(plan.AppearanceCount == 2 && plan.ImportCount == 0, "Theme review");
             plan.Install();
             Check(File.ReadAllText(plan.At(Data + "preferences.bin")) == "0123456789" &&
                 File.ReadAllBytes(plan.At(Data + @"skins\Pocket White.png")).SequenceEqual(png) &&
                 File.ReadAllText(plan.At(Data + @"skins\keep.png")) == "keep local" &&
                 !File.Exists(plan.At(Data + @"skins\Other.png")), "Theme import");
-            Check(new Installer(root, true, null).AppearanceCount == 0, "No duplicate themes");
+            Check(new Installer(root, Launcher.Vodka, null).AppearanceCount == 0, "No duplicate themes");
         }
 
         static void ChangedLibrary()
@@ -227,13 +233,13 @@ namespace GameDeviceSetup
             string root = Fixture("library-changed");
             string game = Digamma + @"\roms\sample.gba";
             Write(root, game, "reviewed");
-            var plan = new Installer(root, true, null);
+            var plan = new Installer(root, Launcher.Vodka, null);
             Check(!plan.ParkPlayer && plan.ImportCount == 1, "Library without a desktop player");
             Write(root, game, "modified");
             string before = Snapshot(root);
             Reject(plan.Install, "changed");
             Check(before == Snapshot(root), "Stale source modified the installation");
-            plan = new Installer(root, true, null);
+            plan = new Installer(root, Launcher.Vodka, null);
             Write(root, Data + @"roms\GBA\sample.gba", "arrived");
             before = Snapshot(root);
             Reject(plan.Install, "changed");
@@ -243,30 +249,30 @@ namespace GameDeviceSetup
         static void RejectUnsafe()
         {
             string root = Fixture("invalid");
-            var plan = new Installer(root, true, null);
+            var plan = new Installer(root, Launcher.Vodka, null);
             foreach (var bad in new[] { @"..\out", "plugins/../out", @"plugins\.\x", @"\rooted", @"C:\x",
                 @"plugins\\x", @"plugins\x:alternate", @"mods\bad. \x", "mods/.", "" })
                 Reject(() => plan.At(bad), "Invalid installation path");
-            Reject(() => new Installer(root, false, null), "LMB");
-            Reject(() => new Installer(Path.Combine(scratch, "missing"), true, null), "VODKA");
+            Reject(() => new Installer(root, Launcher.Lmb, null), "LMB");
+            Reject(() => new Installer(Path.Combine(scratch, "missing"), Launcher.Vodka, null), "VODKA");
             string noCore = Path.Combine(scratch, "no-core");
             Write(noCore, "vodka.exe");
-            Reject(() => new Installer(noCore, true, null), "VISE");
+            Reject(() => new Installer(noCore, Launcher.Vodka, null), "VISE");
             Write(root, @"plugins\.disabled\GameDevice.asi");
-            Reject(() => new Installer(root, true, null), "disabled");
+            Reject(() => new Installer(root, Launcher.Vodka, null), "disabled");
             string both = Fixture("ambiguous");
             Write(both, Digamma + @"\Player.dll");
             Write(both, Parked + @"\Player.dll");
-            Reject(() => new Installer(both, true, null), "Both Digamma");
+            Reject(() => new Installer(both, Launcher.Vodka, null), "Both Digamma");
             string blocked = Fixture("blocked");
             Write(blocked, Data + @"roms\GBA");
-            Reject(() => new Installer(blocked, true, null), "blocks");
+            Reject(() => new Installer(blocked, Launcher.Vodka, null), "blocks");
         }
 
         static void ChangedPlan()
         {
             string root = Fixture("changed");
-            var plan = new Installer(root, true, null);
+            var plan = new Installer(root, Launcher.Vodka, null);
             Write(root, Package.Plugin, "new arrival");
             string before = Snapshot(root);
             Reject(plan.Install, "changed");
@@ -279,7 +285,7 @@ namespace GameDeviceSetup
             Previous(root);
             if (loader != null) ParkLoader(root, loader);
             else if (screen != null) Write(root, Installer.ActiveLoader, "existing");
-            var plan = new Installer(root, true, screen);
+            var plan = new Installer(root, Launcher.Vodka, screen);
             Check(plan.ParkPlayer && plan.Full == (screen != null) &&
                 plan.EnableLoader == (loader != null), "Incomplete rollback fixture");
             string before = Snapshot(root);
@@ -306,7 +312,7 @@ namespace GameDeviceSetup
                 Write(root, Installer.ActiveLoader, "installed");
                 Write(root, config, text);
                 Write(root, Profile, "inactive screen");
-                var plan = new Installer(root, true, null);
+                var plan = new Installer(root, Launcher.Vodka, null);
                 Check(!plan.Full && !plan.EnableLoader, "Expected standard mode");
                 plan.Install();
                 VerifyPayload(root);
@@ -325,36 +331,36 @@ namespace GameDeviceSetup
                 File.WriteAllBytes(bad, new byte[size]);
                 Reject(() => Installer.ReadMesh(bad), "original");
             }
-            Reject(() => new Installer(root, true, bad), "stream loader");
+            Reject(() => new Installer(root, Launcher.Vodka, bad), "stream loader");
             Write(root, Installer.ParkedLoader, "unrecognized");
-            Reject(() => new Installer(root, true, bad), "your version");
+            Reject(() => new Installer(root, Launcher.Vodka, bad), "your version");
             Write(root, Config, "[vfs]\r\nenable_stream_overrides=true\r\n");
-            Reject(() => new Installer(root, true, bad), "custom configuration");
+            Reject(() => new Installer(root, Launcher.Vodka, bad), "custom configuration");
             string active = Fixture("active");
             Write(active, Installer.ActiveLoader, "installed");
             Write(active, Config, "[vfs]\nenable_stream_overrides=off\n");
-            Reject(() => new Installer(active, true, bad), "disabled");
+            Reject(() => new Installer(active, Launcher.Vodka, bad), "disabled");
             Write(active, Config, "[vfs]\nstream_dir=mods/stream/../other\n");
-            Reject(() => new Installer(active, true, bad), "Invalid installation path");
+            Reject(() => new Installer(active, Launcher.Vodka, bad), "Invalid installation path");
             Write(active, Config, "[vfs]\nstream_dir=outside\n");
-            Reject(() => new Installer(active, true, bad), "Custom stream");
+            Reject(() => new Installer(active, Launcher.Vodka, bad), "Custom stream");
             Write(active, Config, "[vfs]\nenable_stream_overrides=true\n");
             Write(active, @"mods\stream\other\" + ScreenMesh.FileName, "external");
             string before = Snapshot(active);
-            Reject(() => new Installer(active, true, bad), "different phone display");
+            Reject(() => new Installer(active, Launcher.Vodka, bad), "different phone display");
             Check(before == Snapshot(active), "Conflicting override was changed");
         }
 
         // Put launcher settings in scratch, separate from any input game folder.
         // Both JSON and basic TOML strings escape Windows path separators.
-        static string GameLauncher(string name, bool vodka, string game)
+        static string GameLauncher(string name, Launcher target, string game)
         {
-            string root = Fixture(vodka ? name : Path.Combine(name, "bin"), vodka ? "vodka.exe" : "larp.exe");
+            string root = Fixture(target == Launcher.Lmb ? Path.Combine(name, "bin") : name, Runner(target));
             Write(root, Installer.ActiveLoader, "existing loader");
             string escaped = game.TrimEnd('\\').Replace("\\", "\\\\") + "\\\\";
-            if (vodka)
+            if (target != Launcher.Lmb)
                 Write(root, "launcher-config.json", "{\"paths\":{\"gameDir\":\"" + escaped +
-                    "\",\"larpExe\":\"" + Path.Combine(root, "vodka.exe").Replace("\\", "\\\\") + "\"}}");
+                    "\",\"larpExe\":\"" + Path.Combine(root, Runner(target)).Replace("\\", "\\\\") + "\"}}");
             else
                 Write(Path.GetDirectoryName(root), "lmb.toml",
                     "[other]\r\ngame_dir = 'ignore'\r\n[meta]\r\ngame_dir = \"" + escaped + "\" # game\r\n");
@@ -364,24 +370,87 @@ namespace GameDeviceSetup
         static void GameHints()
         {
             string game = Path.Combine(scratch, "GTA #1 \u00e9");
-            string v = GameLauncher("hint-v", true, game);
-            string l = GameLauncher("hint-l", false, game);
+            string v = GameLauncher("hint-v", Launcher.Vodka, game);
+            string l = GameLauncher("hint-l", Launcher.Lmb, game);
             Write(game, "levels.rpf", "fixture");
-            Check(GamePaths.Lookup(v, true) == null && GamePaths.Lookup(l, false) == null,
+            Check(GamePaths.Lookup(v, Launcher.Vodka) == null && GamePaths.Lookup(l, Launcher.Lmb) == null,
                 "Accepted a game folder without its executable");
             Write(game, "game_scarlett_master.exe");
-            Check(GamePaths.Lookup(v, true) == game && GamePaths.Lookup(l, false) == game,
+            Check(GamePaths.Lookup(v, Launcher.Vodka) == game && GamePaths.Lookup(l, Launcher.Lmb) == game,
                 "Escaped or trailing path separator in launcher settings");
             Write(v, "launcher-config.json", File.ReadAllText(Path.Combine(v, "launcher-config.json"))
                 .Replace("vodka.exe", "missing.exe"));
-            Check(GamePaths.Lookup(v, true) == null, "Accepted a mismatched VODKA core");
+            Check(GamePaths.Lookup(v, Launcher.Vodka) == null, "Accepted a mismatched VODKA core");
             Write(v, "launcher-config.json", "{");
-            Check(GamePaths.Lookup(v, true) == null, "Malformed VODKA settings");
+            Check(GamePaths.Lookup(v, Launcher.Vodka) == null, "Malformed VODKA settings");
             string literal = "[meta]\ngame_dir = '" + game + "' # literal\n";
             Write(Path.GetDirectoryName(l), "lmb.toml", literal);
-            Check(GamePaths.Lookup(l, false) == game, "Lost a quoted # in LMB settings");
+            Check(GamePaths.Lookup(l, Launcher.Lmb) == game, "Lost a quoted # in LMB settings");
             Write(Path.GetDirectoryName(l), "lmb.toml", literal + literal);
-            Check(GamePaths.Lookup(l, false) == null, "Accepted ambiguous LMB game paths");
+            Check(GamePaths.Lookup(l, Launcher.Lmb) == null, "Accepted ambiguous LMB game paths");
+        }
+
+        static void ContinuedPaths()
+        {
+            string game = Path.Combine(scratch, "continued-game");
+            Write(game, "game_scarlett_master.exe");
+            Write(game, "levels.rpf", "fixture");
+            string root = GameLauncher("portable-continued", Launcher.Continued, game);
+            string old = GameLauncher("portable-classic", Launcher.Vodka, game);
+            string lmb = GameLauncher("portable-lmb", Launcher.Lmb, game);
+            string[] homes = { old, root, lmb };
+            Check(Installer.Preferred(homes) == Launcher.Continued, "Continued was not detected");
+            Check(GamePaths.Lookup(root, Launcher.Continued) == game, "Portable Continued settings");
+            Reject(() => new Installer(root, Launcher.Vodka, null), "VODKA");
+            Reject(() => new Installer(root, Launcher.Lmb, null), "LMB");
+            Reject(() => new Installer(old, Launcher.Continued, null), "vodka-continued.exe");
+            Reject(() => new Installer(lmb, Launcher.Continued, null), "vodka-continued.exe");
+
+            // Both launcher generations read the same JSON format. A core from the
+            // wrong generation must not provide a game hint in a mixed folder.
+            Write(root, "vodka.exe");
+            Check(GamePaths.Lookup(root, Launcher.Vodka) == null, "Reused Continued settings in VODKA");
+            string config = File.ReadAllText(Path.Combine(root, "launcher-config.json"));
+            Write(root, "launcher-config.json", config.Replace("vodka-continued.exe", "vodka.exe"));
+            Check(GamePaths.Lookup(root, Launcher.Continued) == null, "Reused VODKA settings in Continued");
+            File.Delete(Path.Combine(root, "vodka-continued.exe"));
+            Write(root, "vodka-continued-launcher.exe");
+            Check(!Installer.LooksLike(root, Launcher.Continued) && Installer.Preferred(homes) == Launcher.Vodka,
+                "Accepted launcher UI without its runner");
+        }
+
+        static void ContinuedUpgrade(string donor)
+        {
+            string root = Fixture("continued-upgrade", "vodka-continued.exe");
+            Previous(root);
+            const string vfs = "[vfs]\r\nenabled=false\r\nenable_stream_overrides=true\r\n" +
+                "allow_rpf_overrides=false\r\nenable_xml_patches=false\r\n" +
+                "mods_dir=mods/GameDevice/NoLoose\r\nstream_dir=mods/stream\r\n";
+            Write(root, Config, vfs);
+            Write(root, Installer.ActiveLoader, "active");
+            foreach (string file in new[] { "vodka-continued.exe", "vodka-continued-launcher.exe", "vise_core.dll",
+                @"mods\vicki-love.dll", @"Vicki-Love\audio\dialogue.bin", @"mods\protagonist-swap.ini",
+                @"mods\stream\real-iphone\prop_am_smartphone_01a.zft", @"mods\stream\real-miami-storefronts\shop.zdr",
+                @"mods\textures\phone.dds" }) Write(root, file, "keep " + file);
+            string before = Snapshot(root);
+            var plan = new Installer(root, Launcher.Continued, donor);
+            Check(plan.Update && plan.Full && !plan.EnableLoader && !plan.Core.Available &&
+                before == Snapshot(root), "Unexpected Continued review");
+            Reject(() => plan.Install(true), "LMB");
+            Check(before == Snapshot(root), "LMB fix changed Continued");
+            plan.Install();
+            VerifyPayload(root);
+            Check(Package.FileHash(plan.At(Profile)) == ScreenMesh.ExpandedHash &&
+                File.ReadAllText(plan.At(Config)) == vfs, "Changed shared streams or installed wrong mesh");
+            var after = new HashSet<string>(Snapshot(root).Split('\n'));
+            foreach (var record in before.Split('\n'))
+                if (!record.StartsWith(@"\" + Digamma + @"\") && record.Contains(":") &&
+                    !payload.ContainsKey(record.Substring(1, record.IndexOf(':') - 1)))
+                    Check(after.Contains(record), "Changed unrelated file " + record);
+            var repeat = new Installer(root, Launcher.Continued, null);
+            Check(repeat.Full && repeat.AlreadyInstalled && !repeat.Core.Available, "Existing Continued mesh ignored");
+            repeat.Install();
+            Check(after.SetEquals(Snapshot(root).Split('\n')), "Continued repair changed files");
         }
 
         static void UnsupportedGame()
@@ -389,12 +458,12 @@ namespace GameDeviceSetup
             string game = Path.Combine(scratch, "unsupported-game");
             Write(game, "game_scarlett_master.exe");
             Write(game, "levels.rpf", "unsupported layout");
-            string root = GameLauncher("unsupported-v", true, game);
-            Check(GamePaths.Lookup(root, true) == game, "Unsupported fixture was never detected");
+            string root = GameLauncher("unsupported-v", Launcher.Vodka, game);
+            Check(GamePaths.Lookup(root, Launcher.Vodka) == game, "Unsupported fixture was never detected");
             string before = Snapshot(root);
             Reject(() => GameArchive.ReadMesh(game), "1.0.2.1");
-            Reject(() => new Installer(root, true, null, game, true), "1.0.2.1");
-            var fallback = new Installer(root, true, null);
+            Reject(() => new Installer(root, Launcher.Vodka, null, game, true), "1.0.2.1");
+            var fallback = new Installer(root, Launcher.Vodka, null);
             Check(!fallback.Full && !fallback.EnableLoader && fallback.MeshInfo.Contains("levels.rpf") &&
                 before == Snapshot(root),
                 "Unsupported automatic game source changed the plan or wrote files");
@@ -413,11 +482,11 @@ namespace GameDeviceSetup
             byte[] mesh = GameArchive.ReadMesh(game);
             Check(mesh.Length == 39344 && Package.Hash(mesh) == ScreenMesh.ExpandedHash,
                 "Game source differs from the verified full model");
-            foreach (bool vodka in new[] { true, false })
+            foreach (var target in new[] { Launcher.Vodka, Launcher.Continued, Launcher.Lmb })
             {
-                string root = GameLauncher(vodka ? "auto-v" : "auto-l", vodka, game);
+                string root = GameLauncher("auto-" + target, target, game);
                 string before = Snapshot(root);
-                var automatic = new Installer(root, vodka, null);
+                var automatic = new Installer(root, target, null);
                 Check(automatic.Full && !automatic.EnableLoader && before == Snapshot(root),
                     "Automatic game source plan failed for " + root);
                 automatic.Install();
@@ -429,13 +498,13 @@ namespace GameDeviceSetup
             string manual = Fixture("manual-game");
             Write(manual, Installer.ActiveLoader, "existing loader");
             Write(manual, "vodka-portable.txt");
-            var explicitPlan = new Installer(manual, true, null, game, true);
+            var explicitPlan = new Installer(manual, Launcher.Vodka, null, game, true);
             Check(explicitPlan.Full, "Explicit folder without launcher settings was ignored");
             explicitPlan.Install();
             Check(Package.FileHash(explicitPlan.At(Profile)) == ScreenMesh.ExpandedHash,
                 "Explicit game source did not survive review");
-            string standard = GameLauncher("opt-out", false, game);
-            var skip = new Installer(standard, false, null, null, false);
+            string standard = GameLauncher("opt-out", Launcher.Lmb, game);
+            var skip = new Installer(standard, Launcher.Lmb, null, null, false);
             Check(!skip.Full && !skip.EnableLoader, "Ignored opt-out with valid game settings");
             skip.Install();
             VerifyPayload(standard);
@@ -447,20 +516,20 @@ namespace GameDeviceSetup
 
         static void ReviewGameSource(string game)
         {
-            string root = GameLauncher("review-game", true, game);
+            string root = GameLauncher("review-game", Launcher.Vodka, game);
             string config = Path.Combine(root, "launcher-config.json");
             string settings = File.ReadAllText(config);
-            var plan = new Installer(root, true, null);
+            var plan = new Installer(root, Launcher.Vodka, null);
             Check(plan.Full, "Missing automatic model at review");
             Write(root, "launcher-config.json", "{}");
             string before = Snapshot(root);
             Reject(plan.Install, "changed");
             Check(before == Snapshot(root), "Changing game path after review wrote files");
             Write(root, "launcher-config.json", settings);
-            new Installer(root, true, null).Install();
+            new Installer(root, Launcher.Vodka, null).Install();
             Write(root, "launcher-config.json", "{}");
             before = Snapshot(root);
-            var reuse = new Installer(root, true, null);
+            var reuse = new Installer(root, Launcher.Vodka, null);
             Check(reuse.Full && reuse.AlreadyInstalled, "Valid model required the original game again");
             reuse.Install();
             Check(before == Snapshot(root), "Existing model was replaced during repair");
@@ -468,16 +537,16 @@ namespace GameDeviceSetup
 
         static void AutoLoader(string game, string loader)
         {
-            string root = GameLauncher("auto-disabled", true, game);
+            string root = GameLauncher("auto-disabled", Launcher.Vodka, game);
             string inactive = Path.Combine(root, Installer.ParkedLoader);
             // Replace only the fixture's mock loader with a supported parked copy.
             File.Delete(Path.Combine(root, Installer.ActiveLoader));
             ParkLoader(root, loader);
-            var skip = new Installer(root, true, null, null, false);
+            var skip = new Installer(root, Launcher.Vodka, null, null, false);
             skip.Install();
             Check(File.Exists(inactive) && !File.Exists(skip.At(Config)) && !File.Exists(skip.At(Profile)),
                 "Opt-out with a known game changed the disabled loader");
-            var plan = new Installer(root, true, null);
+            var plan = new Installer(root, Launcher.Vodka, null);
             Check(plan.Full && plan.EnableLoader && File.Exists(inactive), "Missing loader change on review");
             plan.Install();
             Check(!File.Exists(inactive) && Package.FileHash(plan.At(Installer.ActiveLoader)) == Package.FileHash(loader) &&
@@ -504,9 +573,11 @@ namespace GameDeviceSetup
             Check(Package.FileHash(donor) == ScreenMesh.SourceHash, "Stock donor changed");
         }
 
-        static void FullModel(string donor, bool vodka)
+        static void FullModel(string donor, Launcher target)
         {
-            string root = Fixture(vodka ? "full-v" : "full-l", vodka ? "vodka-vicki.exe" : "larp-znver5.exe");
+            bool vodka = target != Launcher.Lmb;
+            string root = Fixture("full-" + target, target == Launcher.Continued ? Runner(target) :
+                vodka ? "vodka-vicki.exe" : "larp-znver5.exe");
             Write(root, Installer.ActiveLoader, "current loader");
             Write(root, @"mods\stream\other\asset.zdr", "keep");
             string config = "[vfs]\r\nenabled=false\r\nenable_stream_overrides=true\r\n" +
@@ -516,7 +587,7 @@ namespace GameDeviceSetup
                 Write(root, Config, config);
                 Write(root, @"plugins\" + Config, "[vfs]\nenable_stream_overrides=false\n");
             }
-            var plan = new Installer(root, vodka, donor);
+            var plan = new Installer(root, target, donor);
             Check(plan.Full && !plan.EnableLoader, "Already active loader");
             plan.Install();
             VerifyPayload(root);
@@ -530,14 +601,14 @@ namespace GameDeviceSetup
             else Check(!File.Exists(plan.At(Config)) && !File.Exists(plan.At(@"plugins\" + Config)),
                 "Added unwanted LMB VFS settings");
             string before = Snapshot(root);
-            var reuse = new Installer(root, vodka, null);
+            var reuse = new Installer(root, target, null);
             Check(reuse.Full && reuse.AlreadyInstalled, "Did not recognize existing profile");
             reuse.Install();
             Check(before == Snapshot(root), "Existing full install modified");
             string copy = Path.Combine(Path.GetDirectoryName(profile), "duplicate", ScreenMesh.FileName);
             Directory.CreateDirectory(Path.GetDirectoryName(plan.At(copy)));
             File.Copy(plan.At(profile), plan.At(copy));
-            Reject(() => new Installer(root, vodka, donor), "Multiple phone display");
+            Reject(() => new Installer(root, target, donor), "Multiple phone display");
         }
 
         static void ParkLoader(string root, string loader)
@@ -551,12 +622,12 @@ namespace GameDeviceSetup
         {
             string root = Fixture("enable-loader");
             ParkLoader(root, loader);
-            var standard = new Installer(root, true, null);
+            var standard = new Installer(root, Launcher.Vodka, null);
             Check(!standard.EnableLoader && !standard.Full, "Silent loader activation");
             standard.Install();
             Check(File.Exists(standard.At(Installer.ParkedLoader)) && !File.Exists(standard.At(Config)),
                 "Standard install enabled parked loader");
-            var full = new Installer(root, true, donor);
+            var full = new Installer(root, Launcher.Vodka, donor);
             Check(full.Full && full.EnableLoader, "Missing optional loader transition");
             full.Install();
             Check(!File.Exists(full.At(Installer.ParkedLoader)) &&
@@ -599,18 +670,18 @@ namespace GameDeviceSetup
         static void LmbRepair(string screen, string loader, string stock)
         {
             string root = LmbFixture("lmb-stock", stock, loader);
-            var plan = new Installer(root, false, screen);
+            var plan = new Installer(root, Launcher.Lmb, screen);
             Check(plan.Core.Original == LmbCore.Stock, "Expected stock offer");
             plan.Install();
             Check(Package.FileHash(plan.At(LmbCore.FileName)) == LmbCore.Stock, "Changed core without opt-in");
-            var repair = new Installer(root, false, null);
+            var repair = new Installer(root, Launcher.Lmb, null);
             Check(repair.AlreadyInstalled && repair.Full && repair.Core.Available, "Missing repair option");
             repair.Install(true);
             Check(Package.FileHash(plan.At(LmbCore.FileName)) == LmbHashes.Stock &&
                 Package.FileHash(Path.Combine(repair.Backup, LmbCore.FileName)) == LmbCore.Stock, "Bad stock repair");
             VerifyPayload(root);
             string before = Snapshot(root);
-            var repeat = new Installer(root, false, null);
+            var repeat = new Installer(root, Launcher.Lmb, null);
             Check(!repeat.Core.Available && repeat.Core.Info.Contains("already installed"), "Repeat fix offered");
             repeat.Install();
             Check(before == Snapshot(root), "Repair not idempotent");
@@ -620,7 +691,7 @@ namespace GameDeviceSetup
         {
             string root = LmbFixture(locked ? "lmb-rollback" : "lmb-paging", paging, loader, true);
             Previous(root);
-            var plan = new Installer(root, false, screen);
+            var plan = new Installer(root, Launcher.Lmb, screen);
             Check(plan.EnableLoader && plan.Core.Original == LmbCore.Paging, "Expected paging upgrade");
             if (locked)
             {
@@ -650,12 +721,16 @@ namespace GameDeviceSetup
         static void LmbGuards(string screen, string loader, string stock)
         {
             string root = LmbFixture("lmb-eligibility", stock, loader);
-            Check(!new Installer(root, false, null, null, false).Core.Available, "Offered in standard mode");
+            Check(!new Installer(root, Launcher.Lmb, null, null, false).Core.Available, "Offered in standard mode");
             Write(root, "vodka.exe");
-            Check(!new Installer(root, true, screen).Core.Available &&
-                !new Installer(root, false, screen).Core.Available, "Offered for VODKA or mixed folder");
+            Check(!new Installer(root, Launcher.Vodka, screen).Core.Available &&
+                !new Installer(root, Launcher.Lmb, screen).Core.Available, "Offered for VODKA or mixed folder");
             File.Delete(Path.Combine(root, "vodka.exe"));
-            var plan = new Installer(root, false, screen);
+            Write(root, "vodka-continued.exe");
+            Check(!new Installer(root, Launcher.Continued, screen).Core.Available &&
+                !new Installer(root, Launcher.Lmb, screen).Core.Available, "Offered LMB repair on Continued");
+            File.Delete(Path.Combine(root, "vodka-continued.exe"));
+            var plan = new Installer(root, Launcher.Lmb, screen);
             Check(plan.Core.Available, "Expected valid baseline");
             foreach (string file in new[] { "vise-bundle.json", "vise-install-state.json",
                 Installer.ActiveLoader, LmbCore.FileName })
@@ -664,7 +739,7 @@ namespace GameDeviceSetup
                 Write(root, file, file == "vise-bundle.json" ?
                     Encoding.UTF8.GetString(original).Replace("0.9.9", "0.9.10") : "changed");
                 string before = Snapshot(root);
-                Check(!new Installer(root, false, screen).Core.Available, "Offered for modified " + file);
+                Check(!new Installer(root, Launcher.Lmb, screen).Core.Available, "Offered for modified " + file);
                 Reject(() => plan.Install(true), "no longer eligible");
                 Check(before == Snapshot(root), "Wrote files after changed " + file);
                 File.WriteAllBytes(plan.At(file), original);
@@ -676,7 +751,7 @@ namespace GameDeviceSetup
             string root = LmbFixture("lmb-manifests", stock, loader);
             foreach (var file in new[] { "vise-bundle.json", "vise-install-state.json" })
                 File.Copy(Path.Combine(bin, file), Path.Combine(root, file), true);
-            Check(new Installer(root, false, screen).Core.Original == LmbCore.Stock, "Unrecognized installed manifests");
+            Check(new Installer(root, Launcher.Lmb, screen).Core.Original == LmbCore.Stock, "Unrecognized installed manifests");
         }
 
         static int Main()
@@ -693,8 +768,9 @@ namespace GameDeviceSetup
                 try
                 {
                     Run("embedded package, hash and documentation", Manifest);
-                    Run("clean VODKA and repeat", () => Clean(true));
-                    Run("clean LMB and repeat", () => Clean(false));
+                    Run("clean VODKA and repeat", () => Clean(Launcher.Vodka));
+                    Run("clean Vodka Continued and repeat", () => Clean(Launcher.Continued));
+                    Run("clean LMB and repeat", () => Clean(Launcher.Lmb));
                     Run("upgrade backups, Digamma and user data", Update);
                     Run("desktop preferences and skin import", Appearance);
                     Run("shared library import, duplicates, conflicts and repeat", ImportLibrary);
@@ -705,6 +781,7 @@ namespace GameDeviceSetup
                     Run("standard mode preserves disabled and custom VFS", StandardConfig);
                     Run("bad donors, VFS settings and conflicting screen", InvalidScreens);
                     Run("portable VODKA and LMB game folder settings", GameHints);
+                    Run("Continued detection, portable config and mixed folder guards", ContinuedPaths);
                     Run("unsupported automatic fallback and explicit rejection", UnsupportedGame);
                     string game = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_GAME");
                     string loader = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_VFS");
@@ -713,7 +790,7 @@ namespace GameDeviceSetup
                     else
                     {
                         game = Path.GetFullPath(game);
-                        Run("verified game source, both launchers, manual selection and opt-out", () => GameSource(game));
+                        Run("verified game source, all launchers, manual selection and opt-out", () => GameSource(game));
                         Run("game path changes after review and reuse without game", () => ReviewGameSource(game));
                         if (!String.IsNullOrWhiteSpace(loader))
                             Run("automatic scoped loader activation and opt-out", () => AutoLoader(game, loader));
@@ -724,8 +801,10 @@ namespace GameDeviceSetup
                     else
                     {
                         Run("stock, decoded, expanded and corrupted screen", () => ScreenInputs(donor));
-                        Run("full VODKA, scoped VFS and duplicate profile", () => FullModel(donor, true));
-                        Run("full LMB, default VFS and duplicate profile", () => FullModel(donor, false));
+                        Run("full VODKA, scoped VFS and duplicate profile", () => FullModel(donor, Launcher.Vodka));
+                        Run("full Continued, scoped VFS and duplicate profile", () => FullModel(donor, Launcher.Continued));
+                        Run("Continued upgrade preserves Vicki, shared VFS and other mods", () => ContinuedUpgrade(donor));
+                        Run("full LMB, default VFS and duplicate profile", () => FullModel(donor, Launcher.Lmb));
                         if (String.IsNullOrWhiteSpace(loader))
                         {
                             loader = null;

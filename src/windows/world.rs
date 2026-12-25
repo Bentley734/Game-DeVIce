@@ -238,7 +238,7 @@ impl World {
     }
     // The prop and its attached screen can stream in independently. Never
     // publish LENS_ACTIVE until both passed the checks and both edits succeeded.
-    fn try_swap(&mut self, h: &Host) {
+    fn try_swap(&mut self, h: &Host, ped: [u64; 2]) {
         self.ticks = self.ticks.saturating_add(1);
         if self.ticks == 240 {
             self.once(
@@ -254,9 +254,15 @@ impl World {
         }
         self.retry_in = if self.ticks < 240 { 7 } else { 59 };
         let phone = self.phone;
-        let Some([model]) =
-            (unsafe { h.call::<1>(0x6DEF_2C9A_2589_560C, &phone) }).filter(|m| m[0] != 0)
-        else {
+        let native = unsafe { h.call::<1>(0x6DEF_2C9A_2589_560C, &phone) };
+        // A zero model can persist through the actual swap. Get a fresh
+        // player key and repeat the direct GUID check before any edits.
+        let key = match native {
+            Some([0]) => unsafe { h.call::<1>(0xC9C4_698B_3094_82AE, &ped) }
+                .filter(|m| m[0] > u32::MAX as u64),
+            other => other,
+        };
+        let Some([model]) = key else {
             self.once(
                 h,
                 Stage::Model,
@@ -265,7 +271,13 @@ impl World {
             );
             return;
         };
-        let Some(obj) = phoneswap::find_entity(h, (phone[0], phone[1]), model) else {
+        let handle = (phone[0], phone[1]);
+        let obj = if native == Some([0]) {
+            phoneswap::direct_handset(h, handle, model)
+        } else {
+            phoneswap::find_entity(h, handle, model)
+        };
+        let Some(obj) = obj else {
             self.once(
                 h,
                 Stage::Entity,
@@ -387,7 +399,7 @@ impl World {
         self.grip.tick(&h, Some((ped, left)), true, sitting);
         self.swap.shell = SHELL.load(Relaxed);
         if !self.swap.active() {
-            self.try_swap(&h);
+            self.try_swap(&h, ped);
         }
         let level = f32::from_bits(ZOOM.load(Relaxed)).clamp(0., 1.) * 4.;
         let i = (level as usize).min(3);
@@ -438,6 +450,14 @@ impl World {
         self.swap.fit(&h, Pad::ALL[PAD.load(Relaxed)]);
     }
 }
+/// Read-only check from a VISE script tick with a verified 1.0.2.1 host.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gd_world_matches(h: *const Host, lo: u64, hi: u64, model: u64) -> i32 {
+    let Some(h) = (unsafe { h.as_ref() }) else { return 0 };
+    std::panic::catch_unwind(|| phoneswap::direct_handset(h, (lo, hi), model).is_some())
+        .unwrap_or(false) as i32
+}
+
 static WORLD: LazyLock<Mutex<World>> = LazyLock::new(Mutex::default);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gd_world_tick(h: *const Host, lo: u64, hi: u64) {

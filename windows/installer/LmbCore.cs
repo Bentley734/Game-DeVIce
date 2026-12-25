@@ -87,11 +87,12 @@ namespace GameDeviceSetup
 
         static LmbCore Inspect(Installer plan, string loaderPath)
         {
-            if (plan.Vodka || !plan.Full) return Skip;
+            if (plan.Target != Launcher.Lmb || !plan.Full) return Skip;
             string hash = Package.FileHash(plan.At(FileName));
             if (hash == LmbHashes.Stock || hash == LmbHashes.Paging || hash == TestedPaging)
                 return new LmbCore("The 32-slot LMB fix is already installed.");
-            if ((hash != Stock && hash != Paging) || Installer.LooksLike(plan.Root, true) || !Compatible(plan, loaderPath))
+            if ((hash != Stock && hash != Paging) || Installer.LooksLike(plan.Root, Launcher.Vodka) ||
+                Installer.LooksLike(plan.Root, Launcher.Continued) || !Compatible(plan, loaderPath))
                 return new LmbCore("VISE unchanged. The optional shell fix requires a recognized LMB 0.9.9 VISE bundle and loader.");
             return new LmbCore("If the shell has a mismatched rim, the stream loader may be out of slots. " +
                 "The optional fix backs up and replaces the shared vise_core.dll with a 32-slot build (up from 16)." +

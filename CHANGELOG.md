@@ -1,5 +1,11 @@
 # Changelog
 
+## Windows 0.5.1-r15.1
+
+- Added **Vodka Continued** to the standalone installer. Setup detects the launcher, checks the selected runner before reading its saved game folder and reuses an existing full 3D model where available. It keeps the launcher, Vicki, VISE core, ROMs, saves and settings in place.
+- Added 3D geometry uploads for Vodka Continued 1.0.2 and supported Vicki builds. The plugin also recognizes the optional Continued geometry v1 interface.
+- Fixed a case where Game Boy Color opened on the HUD or stayed on iFruit. If the game reports no model for the held phone, the plugin now checks its identity against the player's handset before swapping the model.
+
 ## Windows 0.5.1-r15
 
 - The shell and hands now use the same lighting with GTA sticks on and off. Camera brightness compensation applies only to the LCD. The close-up view and saved screen brightness stay unchanged.

@@ -130,23 +130,24 @@ namespace GameDeviceSetup
             return settings == null ? null : settings.Paths;
         }
 
-        static string CoreFolder(Paths paths)
+        // Continued and VODKA share a roaming config. The selected runner
+        // must match as well as its directory, even in a mixed install.
+        static string CoreFolder(Paths paths, Launcher target)
         {
             if (paths == null || String.IsNullOrEmpty(paths.Core)) return null;
             int split = paths.Core.LastIndexOfAny(new[] { '\\', '/' });
             if (split < 2) return null;
             string exe = paths.Core.Substring(split + 1);
-            if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
-                exe.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
+            if (!Installer.IsRunner(exe, target)) return null;
             string root = LocalFolder(paths.Core.Substring(0, split + 1));
             return root != null && Exists(Path.Combine(root, exe)) ? root : null;
         }
 
-        internal static string VodkaRoot()
+        internal static string VodkaRoot(Launcher target)
         {
             return Hint(() => {
-                string root = CoreFolder(VodkaSettings(null));
-                return root != null && !Portable(root) && Installer.LooksLike(root, true) ? root : null;
+                string root = CoreFolder(VodkaSettings(null), target);
+                return root != null && !Portable(root) ? root : null;
             });
         }
 
@@ -190,17 +191,17 @@ namespace GameDeviceSetup
             return game;
         }
 
-        internal static string Lookup(string launcherRoot, bool vodka)
+        internal static string Lookup(string launcherRoot, Launcher target)
         {
             return Hint(() => {
                 string root = LocalFolder(launcherRoot);
-                if (root == null) return null;
-                if (!vodka) return Check(LmbGame(root));
+                if (root == null || !Installer.LooksLike(root, target)) return null;
+                if (target == Launcher.Lmb) return Check(LmbGame(root));
                 bool portable = Portable(root);
                 Paths paths = VodkaSettings(portable ? root : null);
                 if (paths == null) return null;
                 if (!(portable && String.IsNullOrEmpty(paths.Core)) &&
-                    !String.Equals(root, CoreFolder(paths), StringComparison.OrdinalIgnoreCase)) return null;
+                    !String.Equals(root, CoreFolder(paths, target), StringComparison.OrdinalIgnoreCase)) return null;
                 return Check(paths.Game);
             });
         }

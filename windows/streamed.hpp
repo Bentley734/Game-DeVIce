@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// VODKA / LMB on x64. See larp-gpu/src/{pieces,streamed}.rs and
+// VODKA / Continued / LMB on x64. See larp-gpu/src/{pieces,streamed}.rs and
 // apps/larp/src/hooks.rs (vertex_copy_filled, pager_windows and pager_init).
 // A streamed buffer's +0x38 is a token, never a pointer to dereference.
 // After a verified edit, ask the existing renderer to refresh the overlapping
@@ -21,6 +21,14 @@ struct Build {
 // These entries are private, build-specific functions, not a stable Rust
 // ABI. Derive nothing from the filename. An unknown build gets no calls.
 inline constexpr Build builds[] = {
+    // Continued 1.0.2 uses the same three vertex editor callbacks as
+    // VODKA 0.9.2. Builds exporting the v1 interface take that path first.
+    {"Vodka Continued 1.0.2", 40568320, 0x9C8790, 0x53B, 0x261AA20,
+     "275ab512ab7f507ea26ed8a25ec9fa61727b102b6615cd6d3289751a6b6f2453",
+     "4a12c297537b12b69e8bd3fc0b001ddd4351c2d49586e1f3dd846f5a6e6685ba"},
+    {"Vodka Continued 1.0.2 Vicki", 40822784, 0x9F4520, 0x53B, 0x2657AA0,
+     "ae9659cdbe81e1fc9ade6b0f68e4f0c05a107668821e123745ab6d2d008ada6c",
+     "d114a6918595e1429d1c27b177162088a5fefe36501f7b25b2b8e3fc035022b2"},
     {"VODKA 0.9.2 Vicki", 44506112, 0x11BCFE0, 0x39F, 0x29D2820,
      "7b7b7da00c0c6b980193596774c20a81ea43d83befab45a1243f9141e3692d36",
      "6f9118a77bca7b05ccd5997af7659326211a12e18b2c2f7417975a4dec023322"},
@@ -114,12 +122,12 @@ inline bool windows_at(uintptr_t title, const uintptr_t *globals, Windows &w) {
     return true;
 }
 
-inline bool submit(Windows w, uintptr_t cpu, size_t len, bool upload, Filled filled) {
+inline bool accessible(Windows w, uintptr_t cpu, size_t len) {
     // In these builds pager_init reserves a single CPU arena for both
     // windows and an entirely separate, inaccessible range for GPU tokens.
     // pager::in_arena works in complete 64 KiB pages.
     const auto usable = w.size & ~uintptr_t(65535);
-    if (!filled || w.cpu < 65536 || w.cpu != w.gpu || w.size > UINTPTR_MAX - w.cpu ||
+    if (w.cpu < 65536 || w.cpu != w.gpu || w.size > UINTPTR_MAX - w.cpu ||
         w.size / 65536 > UINT32_MAX ||
         !len || len > limit || len > usable || cpu < w.cpu || cpu - w.cpu > usable - len)
         return fail("outside the streamed vertex arena");
@@ -134,7 +142,42 @@ inline bool submit(Windows w, uintptr_t cpu, size_t len, bool upload, Filled fil
         if (next <= p) return fail("invalid streamed vertex range");
         p = next;
     }
+    return true;
+}
+
+inline bool submit(Windows w, uintptr_t cpu, size_t len, bool upload, Filled filled) {
+    if (!filled || !accessible(w, cpu, len)) return false;
     if (upload) filled(&w, cpu, len);
+    return true;
+}
+
+// The Continued port exports a versioned Win64 interface from the renderer.
+// The host verifies its installed title and arena for both stages. Neither
+// side relies on a private Rust calling convention or a renderer code RVA.
+using GeometryV1 = int (WINAPI *)(uintptr_t, uintptr_t, size_t, uint32_t);
+inline GeometryV1 geometry_api() {
+    const auto exe = GetModuleHandleW(nullptr);
+    if (!exe) return nullptr;
+    const auto address = GetProcAddress(exe, "vodka_streamed_geometry_v1");
+    GeometryV1 api = nullptr;
+    static_assert(sizeof(api) == sizeof(address));
+    std::memcpy(&api, &address, sizeof(api));
+    return api;
+}
+inline GeometryV1 host_api() {
+    static const GeometryV1 api = geometry_api();
+    return api;
+}
+
+inline bool continued(GeometryV1 api, uintptr_t title, uintptr_t cpu, size_t len, bool upload) {
+    if (!api || title < 65536 || title > UINTPTR_MAX - pager - sizeof(Windows))
+        return fail("invalid Continued title");
+    Windows w{};
+    std::memcpy(&w, reinterpret_cast<const void *>(title + pager), sizeof w);
+    if (!accessible(w, cpu, len)) return false;
+    if (api(title, cpu, len, upload ? 1u : 0u) != 1)
+        return fail("Continued rejected streamed geometry");
+    last = "Vodka Continued geometry v1";
     return true;
 }
 } // namespace detail
@@ -142,14 +185,16 @@ inline bool submit(Windows w, uintptr_t cpu, size_t len, bool upload, Filled fil
 inline const char *status() { return detail::last; }
 
 // Call on a VISE script tick, after the world.cpp title check and the phone
-// layout checks. Validation never calls the renderer. Only pass geometry,
+// layout checks. Validation never queues an upload. Only pass geometry,
 // not a material scalar. Re-submit the original bytes when putting it away.
 inline bool sync(uintptr_t title_base, uintptr_t cpu_address, size_t length, bool upload) {
     using namespace detail;
-    const Build *const build = host_build();
-    if (!build) return fail("unrecognized renderer build");
+    const auto api = host_api();
+    const Build *const build = api ? nullptr : host_build();
+    if (!api && !build) return fail("unrecognized renderer build");
     const auto module = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     __try {
+        if (api) return continued(api, title_base, cpu_address, length, upload);
         if (!module || !runtime(module, *build)) return fail("renderer routine did not match");
         Windows w{};
         if (!windows_at(title_base, reinterpret_cast<const uintptr_t *>(module + build->globals), w))

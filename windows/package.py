@@ -1,4 +1,5 @@
 """Run at the project root with Python 3.11+ after windows/plugin.cmd."""
+import argparse
 import hashlib
 from pathlib import Path
 import shutil
@@ -8,7 +9,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 # Keep root files, generated art and test fixtures explicit. Never collect a
 # whole working tree, a launcher's stream folder or local deployment helpers.
 ROOT_FILES = {
-    '.gitignore', 'build.rs', 'Cargo.lock', 'Cargo.toml', 'CHANGELOG.md',
+    '.gitattributes', '.gitignore', 'build.rs', 'Cargo.lock', 'Cargo.toml', 'CHANGELOG.md',
     'icon.png', 'LICENSE', 'mod.toml', 'NOTICE.txt', 'README.md',
     'rust-toolchain.toml', 'SWAP-THE-PHONE.md', 'WINDOWS.md',
 }
@@ -120,14 +121,22 @@ def source_paths():
 
 
 def main():
-    paths = source_paths()
-    name = 'Game-DeVIce-0.5.1-r14-VODKA-LMB'
-    binary = Path('target/GameDevice.asi')
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--checksums', action='store_true',
+                        help='Hash the finished installer and both release ZIPs without rebuilding them.')
+    args = parser.parse_args()
+    version = 'Game-DeVIce-0.5.1-r14'
+    name = version + '-VODKA-LMB'
     dest = Path('dist')
     dest.mkdir(exist_ok=True)
     source = dest / (name + '-source.zip')
     package = dest / (name + '.zip')
+    if args.checksums:
+        write_checksums(dest, [dest / (version + '-Setup.exe'), package, source])
+        return
+    paths = source_paths()
+    binary = Path('target/GameDevice.asi')
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     with ZipFile(source, 'w', ZIP_DEFLATED, compresslevel=7) as src:
         for f in paths:
             src.write(f, name + '/' + f)
@@ -156,8 +165,12 @@ def main():
                 assert all(z.read(name + '/' + p) == Path(p).read_bytes() for p in paths)
             print(archive, len(z.namelist()), 'entries', archive.stat().st_size, 'bytes')
     shutil.copyfile(binary, dest / binary.name)
+    write_checksums(dest, [dest / binary.name, package, source])
+
+
+def write_checksums(dest, files):
     sums = ''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n'
-                   for p in [dest / binary.name, package, source])
+                   for p in files)
     (dest / 'SHA256SUMS.txt').write_text(sums, encoding='ascii')
 
 

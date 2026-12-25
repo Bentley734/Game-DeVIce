@@ -1,10 +1,11 @@
 # Changelog
 
-## Windows 0.5.1-r14 (combined local fork)
+## Windows 0.5.1-r14
 
 - Game Boy Color and Digamma now register as separate iFruit apps in GameDevice.asi. The two views take turns on one emulator worker.
 - Both apps share ROMs, battery saves, cartridge clocks and Quick Resume. Digamma offers three additional manual slots and previews.
 - Setup preserves the desktop player and copies missing ROMs, skin files and preferences without replacing shared progress. The earlier desktop cores and save formats stay separate.
+- This release also includes the control and display changes below since r11.1.
 
 ## Windows 0.5.1-r13.2 (local build)
 
@@ -15,6 +16,11 @@
 - Filter and Light preview the selected profile on the Game Boy Color, GBA Unhinged and HUD. When a running console has a display override, Settings opens on that console.
 - Hold R1 / RB for 3× speed. R2 / RT stays with GTA for zoom in GTA sticks mode and acts as cartridge R or Genesis Z in handheld mode.
 - View, Create, Share and touchpad click send Select. The mod suppresses GTA's map shortcut while the handheld is open.
+
+## Windows 0.5.1-r13 and r12 (local builds)
+
+- Choose Game Boy Color or Urpo's Game Boy Advance SP Slate (**GBA Unhinged**) in Settings. The Slate has a 3:2 display.
+- Tap L3 to toggle GTA sticks for walking and looking around. Adjust the hold height up to eye level or map L1 and L2 to A and B.
 
 ## Windows 0.5.1-r11.1
 

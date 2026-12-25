@@ -242,7 +242,7 @@ namespace GameDeviceSetup
 
         internal string LibrarySummary(bool installed)
         {
-            var text = new StringBuilder("Game Boy Color and Digamma share saves and states. Both read games from ").Append(Library).Append(".");
+            var text = new StringBuilder("Game Boy Color and Digamma share saves and Quick Resume. Both read games from ").Append(Library).Append(".");
             if (libraries.Count != 0)
             {
                 text.Append(installed ? "\r\n\r\nCopied " : "\r\n\r\nCopy ").Append(ImportCount)
@@ -255,7 +255,8 @@ namespace GameDeviceSetup
             }
             if (AppearanceCount > 0)
                 text.Append(installed ? "\r\n\r\nCopied " : "\r\n\r\nCopy ").Append(AppearanceCount)
-                    .Append(" Digamma settings or skin file(s). Existing files take priority.");
+                    .Append(AppearanceCount == 1 ? " file" : " files")
+                    .Append(" for Digamma skins and settings. Existing files take priority.");
             if (ParkPlayer)
                 text.Append(installed ? "\r\n\r\nMoved " : "\r\n\r\nMove ").Append(Legacy).Append(" to ").Append(Parked)
                     .Append(" to prevent a duplicate Digamma tile. The original desktop player stays available there.");

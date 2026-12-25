@@ -2,7 +2,7 @@
 
 Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
 
-**Local r14 fork for iFruit** · [Installation, controls and saves](WINDOWS.md)
+**[Download the Windows installer · 0.5.1-r14](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14/Game-DeVIce-0.5.1-r14-Setup.exe)** · [Release notes, ZIPs and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r14) · [Installation, controls and saves](WINDOWS.md)
 
 One plugin installs **Game Boy Color** for the in-hand 3D model and **Digamma** for [Bentley734’s original phone player](https://github.com/Bentley734/Digamma-PC). Use either app to play the same cartridge. Put the handheld away or leave Digamma before opening the other. In Digamma choose **Quick Resume** to pick up the shared checkpoint.
 

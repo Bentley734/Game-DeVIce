@@ -28,6 +28,8 @@ for %%F in (ScreenMesh.cs GameArchive.cs GamePaths.cs Installer.cs Program.cs se
     /resource:"%SETUP_DIR%\Cover.jpg",Cover.jpg /resource:"%PACKAGE%",Package.zip ^
     "%SETUP_DIR%\ScreenMesh.cs" "%SETUP_DIR%\GameArchive.cs" "%SETUP_DIR%\GamePaths.cs" "%SETUP_DIR%\Installer.cs" "%SETUP_DIR%\Program.cs"
 if errorlevel 1 goto :fail
+python windows\package.py --checksums
+if errorlevel 1 goto :fail
 echo Built "%OUTPUT%".
 popd
 exit /b 0

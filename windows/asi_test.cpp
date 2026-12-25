@@ -31,13 +31,15 @@ uint32_t registered, cleared, added, removed, icons, released;
 vise_status_t capture_icon(void*, const char* name, uint32_t w, uint32_t h,
                            const uint8_t* rgba, size_t n, uint64_t* key) {
     assert(w == 128 && h == 128 && n == w * h * 4 && rgba);
-    assert(!std::strcmp(name, "gd_handheld") || !std::strcmp(name, "gd_bills_pc"));
+    assert(!std::strcmp(name, "gd_handheld") || !std::strcmp(name, "gd_digamma") || !std::strcmp(name, "gd_bills_pc"));
+    // The original Digamma iFruit art has alpha 252-253 across its face.
+    const int solid = std::strcmp(name, "gd_digamma") == 0 ? 250 : 255;
     size_t opaque = 0, distinct = 0;
     for (size_t i = 0; i < n; i += 4) {
-        if (rgba[i+3] == 255) ++opaque;
+        if (rgba[i+3] >= solid) ++opaque;
         if (std::memcmp(rgba, rgba + i, 4)) ++distinct;
     }
-    assert(opaque > 128 && distinct > 128);
+    assert(opaque > (solid == 250 ? 10000u : 128u) && distinct > 128);
     *key = 1000 + ++icons;
     return VISE_OK;
 }
@@ -50,7 +52,7 @@ vise_gameui_api_v1 gameui() {
     t.picture_release = [](void*, uint64_t) { ++released; return VISE_OK; };
     t.phone_app_add = [](void*, const char*, const char* title, uint64_t key, uint32_t* id) {
         assert(key == added + 1001);
-        assert(!std::strcmp(title, added == 0 ? "Game Boy Color" : "Bill's PC"));
+        assert(!std::strcmp(title, added == 0 ? "Game Boy Color" : added == 1 ? "Digamma" : "Bill's PC"));
         *id = ++added;
         return VISE_OK;
     };
@@ -115,9 +117,9 @@ int main() {
     assert(install);
     auto table = gameui();
     install(&table);
-    for (uint32_t expected : {1u, 2u}) {
+    for (uint32_t expected : {2u, 3u}) {
         registered = cleared = added = removed = icons = released = 0;
-        std::ofstream(data / "settings.ini") << "model=0\nextras=" << expected - 1 << "\n";
+        std::ofstream(data / "settings.ini") << "model=0\nextras=" << expected - 2 << "\n";
         std::ofstream(data / "hotkey.txt") << "0\n";
         auto mod = checked_load(root / L"plugins" / L"GameDevice.asi");
         auto init = reinterpret_cast<vise_plugin_entry_fn>(GetProcAddress(mod, "vise_plugin_init"));
@@ -143,6 +145,6 @@ int main() {
         hud = nullptr;
     }
     assert(FreeLibrary(mock));
-    std::puts("PASS: ASI load, VISE callbacks, Rust worker, six ROM folders, RGBA icons, extras off/on, shutdown and reload.");
+    std::puts("PASS: ASI load, VISE callbacks, Rust worker, six ROM folders, Game Boy Color + Digamma RGBA icons, extras off/on, shutdown and reload.");
 }
 #endif

@@ -8,7 +8,7 @@ call "%VCROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul || goto :fail
 :compile
 call windows\build.cmd || goto :fail
 set "FLAGS=/nologo /O2 /MD /std:c++17 /EHsc /utf-8 /W4 /Iwindows\sdk"
-set "LIBS=target\release\game_device.lib user32.lib winmm.lib xinput9_1_0.lib kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib bcrypt.lib advapi32.lib shlwapi.lib shell32.lib"
+set "LIBS=target\release\game_device.lib user32.lib winmm.lib xinput9_1_0.lib kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib bcrypt.lib advapi32.lib shlwapi.lib shell32.lib gdi32.lib ole32.lib windowscodecs.lib uuid.lib"
 cl %FLAGS% /c windows\bridge.cpp windows\world.cpp /Fotarget\ || goto :fail
 link /nologo /dll /incremental:no /opt:ref /opt:icf /out:target\GameDevice.asi /implib:target\GameDevice.lib target\bridge.obj target\world.obj %LIBS% || goto :fail
 if /I not "%~1"=="test" goto :done

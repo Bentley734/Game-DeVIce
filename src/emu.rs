@@ -14,6 +14,9 @@ use crate::windows::audio::Audio;
 use crate::pk::game::{Memory, WEEK};
 use crate::{app, brought, keeper};
 
+#[cfg(windows)]
+mod shared;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Video {
@@ -338,13 +341,15 @@ impl Machine {
     }
 
     /// Writes down how the cartridge's clock goes if it has been set.
-    fn keep_clock(&mut self) {
-        let Some(l) = &mut self.loaded else { return };
-        let Some((file, kept)) = &mut l.clock else { return };
+    fn keep_clock(&mut self) -> std::io::Result<()> {
+        let Some(l) = &mut self.loaded else { return Ok(()) };
+        let Some((file, kept)) = &mut l.clock else { return Ok(()) };
         let now = clock(l.system);
-        if now != *kept && write_clock(file, now).is_ok() {
+        if now != *kept {
+            write_clock(file, now)?;
             *kept = now;
         }
+        Ok(())
     }
 
     /// Is this cartridge in (its `pk::rom::hash`)?
@@ -367,10 +372,15 @@ impl Machine {
         let (Some(count), Some(l)) = (self.clock(now), &self.loaded) else { return };
         let to = if count + by < 0 { (count + by).rem_euclid(WEEK) } else { count + by };
         set_clock(l.system, (now - to, -1));
-        self.keep_clock();
+        let _ = self.keep_clock();
     }
 
     pub fn save_state(&mut self) -> Result<(), String> {
+        let l = self.loaded.as_ref().ok_or("no cartridge")?;
+        self.save_state_to(&l.state)
+    }
+
+    fn save_state_to(&self, path: &Path) -> Result<(), String> {
         let l = self.loaded.as_ref().ok_or("no cartridge")?;
         // SAFETY: emulator thread only.
         let size = unsafe { digamma_state_size() };
@@ -384,10 +394,13 @@ impl Machine {
         }
         let mut file = l.tag.to_vec();
         file.extend(buf.iter().flat_map(|w| w.to_ne_bytes()).take(size));
-        let tmp = l.state.with_extension("tmp");
+        let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, &file)
-            .and_then(|()| std::fs::rename(&tmp, &l.state))
-            .map_err(|e| format!("can't write the state: {e}"))
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|e| format!("can't write the state: {e}"))?;
+        #[cfg(windows)]
+        shared::save_preview(path);
+        Ok(())
     }
 
     /// Is the game in the middle of something, i.e. has it run? Else there is only what it saved on the cartridge.
@@ -396,22 +409,43 @@ impl Machine {
     }
 
     pub fn load_state(&mut self) -> Result<(), String> {
+        let path = self.loaded.as_ref().ok_or("no cartridge")?.state.clone();
+        self.load_state_from(&path)
+    }
+
+    /// Validate the same open file for both the slot picker and the actual restore.
+    fn state_reader(&self, path: &Path) -> Result<(std::fs::File, usize), String> {
+        use std::io::Read;
         let l = self.loaded.as_ref().ok_or("no cartridge")?;
-        let file = std::fs::read(&l.state).map_err(|_| "no saved state".to_owned())?;
+        let mut file = std::fs::File::open(path).map_err(|_| "no saved state".to_owned())?;
         // SAFETY: emulator thread only.
         let size = unsafe { digamma_state_size() };
-        if size == 0 || file.len() != 20 + size || file[..20] != l.tag {
+        let mut header = [0u8; 20];
+        if size == 0 || file.metadata().map(|m| m.len()).ok() != Some((header.len() + size) as u64)
+            || file.read_exact(&mut header).is_err() || header != l.tag
+        {
             return Err("that state belongs to another cartridge or version".into());
         }
+        Ok((file, size))
+    }
+
+    fn load_state_from(&mut self, path: &Path) -> Result<(), String> {
+        use std::io::Read;
+        let (mut file, size) = self.state_reader(path)?;
         let mut buf = vec![0u64; size.div_ceil(8)];
-        for (w, c) in buf.iter_mut().zip(file[20..].chunks(8)) {
-            let mut b = [0u8; 8];
-            b[..c.len()].copy_from_slice(c);
-            *w = u64::from_ne_bytes(b);
-        }
+        // SAFETY: u64 accepts all bit patterns. The allocation covers at least size bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), size) };
+        file.read_exact(bytes).map_err(|e| format!("can't read the state: {e}"))?;
+        // Restoring a running cartridge rebuilds binjgb's memory map, including
+        // the clock handlers. Keep the live RTC just as the core keeps SRAM.
+        // A cold load installs its clock from disk separately in load().
+        let rtc = self.loaded.as_ref().filter(|l| l.clock.is_some()).map(|l| (l.system, clock(l.system)));
         // SAFETY: aligned buffer of `size` bytes written by this build for this cartridge.
         if unsafe { digamma_state_read(buf.as_ptr(), size) } != 0 {
             return Err("the state could not be restored".into());
+        }
+        if let Some((system, current)) = rtc && has_clock(system) {
+            set_clock(system, current);
         }
         if let Some(l) = &mut self.loaded {
             l.ran = true;
@@ -420,7 +454,7 @@ impl Machine {
     }
 
     pub fn unload(&mut self) {
-        self.keep_clock();
+        let _ = self.keep_clock();
         if self.loaded.take().is_some() {
             // SAFETY: emulator thread only.
             unsafe {
@@ -433,7 +467,7 @@ impl Machine {
 
     /// Cartridge battery to disk (cheap when nothing changed).
     pub fn flush(&mut self) {
-        self.keep_clock();
+        let _ = self.keep_clock();
         if self.loaded.is_some() {
             // SAFETY: emulator thread only.
             unsafe { digamma_save() };

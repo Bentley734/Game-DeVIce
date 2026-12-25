@@ -1,10 +1,10 @@
-# Game DeVIce 0.5.1-r13.2 for VODKA and LMB
+# Game DeVIce + Digamma 0.5.1-r14 for VODKA and LMB
 
-Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. The local r13.2 build adds the GBA Unhinged model and retains the optional [Digamma controls](#digamma-controls). It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on VODKA and 0.9.9 on LMB.
+Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. The local r14 build pairs the 3D handheld with the [original Digamma-PC phone player](https://github.com/Bentley734/Digamma-PC) in one ASI. It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on VODKA and 0.9.9 on LMB.
 
 ## Install and play
 
-Run **Game-DeVIce-0.5.1-r13.2-Setup.exe** from the r13.2 build. The [previous r11.1 release](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) predates these controller options. The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
+Run **Game-DeVIce-0.5.1-r14-Setup.exe** from the r14 build. The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
 
 1. Close the game and the standalone Digamma player. Run the EXE and select VODKA or LMB. For portable installations, browse to the directory containing the game launcher executable, `vise_core.dll` and `plugins`.
 2. Setup prepares the [full 3D model](#full-3d-model) by default. Choose **Standard display** to skip this step. If detection fails, you can review a standard installation or go back and use **Game folder…** or **Screen file…**.
@@ -13,9 +13,18 @@ Run **Game-DeVIce-0.5.1-r13.2-Setup.exe** from the r13.2 build. The [previous r1
 
 Setup checks the embedded plugin digest, backs up replaced files under `mods\GameDevice\Setup Backups` and rolls back failed installs. It preserves settings, cartridge files and saves. To update later, run the new installer with the game closed.
 
+### Two apps on iFruit
+
+- **Game Boy Color** opens the handheld. Choose Game Boy Color or GBA Unhinged in Settings. Put it away before switching apps.
+- **Digamma** opens the phone player. Choose a system and game, or **Quick Resume** for the last cartridge. Use the D-pad, Cross / A to select and Circle / B to go back in menus. During play, press **L3 + R3** together for shortcut mode and tap **R3** to return. On a keyboard, use Enter, Backspace and Esc. **F2** opens Game tools, including three manual slots. The handheld shortcuts below apply to Game Boy Color.
+- VISE handles paging. Press and release **Down** on the bottom row for the next page, or **Up** on the top row for the previous one. Extra pages appear as the grid fills. A compatible VISE build with phone paging must be installed separately.
+- Each launcher has one active game at a time. Both tiles read the same library, cartridge battery, clock, last game and automatic checkpoint under `mods\GameDevice`. Your data stays local to that launcher. Bill's PC remains optional.
+- Setup copies missing ROMs from an existing Digamma installation. It skips matching files and reports name conflicts for review. It also copies missing Digamma preferences and PNG skins when available. Original desktop saves, snapshots and cores stay in the desktop folder. Existing Game DeVIce progress takes priority. Do not rename desktop `.dgs` snapshots or `.srm` files over the shared saves.
+- To add Digamma skins, put compatible PNGs in `mods\GameDevice\skins` and reopen Settings.
+
 ### Manual ZIP
 
-Close the game. Extract **Game-DeVIce-0.5.1-r13.2-VODKA-LMB.zip** into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale.
+Close the game. Extract **Game-DeVIce-0.5.1-r14-VODKA-LMB.zip** into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale. For a manual upgrade, park a legacy `mods\Digamma` player folder as `mods\Digamma-Desktop` first to avoid two Digamma tiles. Copy any missing cartridges into the shared ROM folders. Use the EXE for automatic migration.
 
 | Launcher | Installation root |
 | --- | --- |
@@ -109,7 +118,7 @@ The screen previews the profile selected on the first row. When you leave Settin
 
 For **Set RTC**, open settings from the cartridge list and confirm twice. Changing **Pokemon extras** takes effect on the next launch. With a supported Polished Crystal 3.2.3 cartridge and a save, open Bill's PC on the phone. Its Poké Center row opens healing and trades directly. The Windows port does not replace ATM menus.
 
-Battery saves, quick resume states, settings and backups live under `mods\GameDevice`. For example, `roms\GBC\demo.gbc` uses `saves\GBC\demo.gbc.sav`. Close the handheld before copying a save. Choose Restart game if an older state resumes. The port does not import Digamma data.
+Battery saves, quick resume states, settings and backups live under `mods\GameDevice`. For example, `roms\GBC\demo.gbc` uses `saves\GBC\demo.gbc.sav`. Close the handheld before copying a save. Choose Restart game if an older state resumes. The shared quick resume file for this example is `states\GBC\demo.gbc.state`. Keep the ROM filename and folder unchanged so both apps find the same progress.
 
 For a custom HUD shortcut, put a single Windows virtual key number in `mods\GameDevice\hotkey.txt` and restart. Use `0x75` for F6 if it is free, or `0` to disable the shortcut. The default avoids conflicts with F6 in both launchers.
 
@@ -123,11 +132,11 @@ To remove this release, close the game and disable `plugins\GameDevice.asi`. Mov
 - On split CPU and GPU buffers, the plugin uses a private renderer routine in the recognized VODKA 0.9.2 stock and Vicki builds and LMB 0.8.1 standard and znver5 builds. It checks the executable and routine hashes, live allocations, and model layout before writing. If validation fails, the handheld stays on the original phone screen. The grip and camera can still work. No launcher files need patching.
 - Search `vise.log` for `[GameDevice]`. Look for `full GBA Unhinged model active` or `full Game Boy model active`. A `stock display fallback` message means the new display mesh did not load. Check VISE stream overrides and the file name. A deferred swap message identifies a failed layout or upload check. Closing the app restores the handset and camera.
 - For an ordinary phone display without the model, grip or camera changes, close the game and set `model=0` in `mods\GameDevice\settings.ini` after first launch. The HUD also works independently of the prop. A frame-generation configuration can disable the pause overlay. The gameplay shortcut can use native HUD drawing in that case.
-- Close the handheld before changing mods. Restart the game after installing or disabling the plugin. Check `vise.log` for `[GameDevice]`, especially registration of Game Boy Color and any display errors. To revert, disable `GameDevice.asi` and restore the earlier folder name. All libraries and saves can stay in place.
+- Close the handheld before changing mods. Restart the game after installing or disabling the plugin. Check `vise.log` for `[GameDevice]`, especially registration of both Game Boy Color and Digamma and any display errors. To revert, disable `GameDevice.asi` and restore the earlier folder name. All libraries and saves can stay in place.
 
 ## Source and verification
 
-The local r13.2 source archive includes the Rust player, bundled C cores, C++ VISE bridge, installer, compiled art and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti and the Game Boy Advance SP Slate is by Urpo. Both are credited under CC BY 4.0.
+The local r14 source archive includes the Rust player, Digamma phone UI and artwork, bundled C cores, C++ VISE bridge, installer, compiled art and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti and the Game Boy Advance SP Slate is by Urpo. Both are credited under CC BY 4.0.
 
 The build uses the included `src/art/slate.mesh` and `src/art/slate.rgba`. To rebuild those assets from the original Sketchfab ZIP, install NumPy and Pillow for Python 3.11 or later, then run `python src/art/slate.py path/to/game-boy-advance-sp-slate.zip`. The converter checks the archive version, simplifies the model and reserves a 420 × 280 live display. The plugin needs no separate model files at runtime.
 

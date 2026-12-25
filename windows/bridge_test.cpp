@@ -10,7 +10,7 @@ namespace {
 vise_tick_fn script;
 vise_hud_fn render;
 vise_pause_entry_desc_v1 pause_row;
-int requested_tiles = 2, running, initialized, shutdown_count, closed;
+int requested_tiles = 3, running, initialized, shutdown_count, closed;
 int icons, uploads, allocated, deallocated, native_draws, canvas_draws, canvas_updates;
 int removed, released, back_returns, pause_blocked, world_ticks, resets;
 uint32_t selected, overlay, display = 42;
@@ -30,7 +30,7 @@ void step(uint64_t ms = 16) {
     test_time += ms;
     script(nullptr, ms / 1000.);
     assert(destination == 1);
-    if (running == 1 || running == 3) assert(!hud.visible && !hud.fallback);
+    if (running == 1 || running == 3 || running == 5) assert(!hud.visible && !hud.fallback);
 }
 vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
     assert(c->size == sizeof(*c));
@@ -73,7 +73,7 @@ vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
     case 0x9F47B86CD5A28148ULL:
         assert(c->arg_count == 15 && c->args[0] == c->args[1] + 1000);
         if (destination == 1) { assert(running == 2); ++hud_sprites; }
-        else assert((running == 1 || running == 3) && prop);
+        else assert((running == 1 || running == 3 || running == 5) && prop);
         if (fail_sprite) return VISE_ERR_UNAVAILABLE;
         ++native_draws; break;
     case 0xF863094301664992ULL:
@@ -131,7 +131,7 @@ void fake_ui() {
                          const uint8_t* rgba, size_t n, uint64_t* key) {
         assert(n == size_t(w) * h * 4);
         if (w == 128) {
-            assert(h == 128 && rgba[0] == (!std::strcmp(name, "gd_bills_pc") ? 6 : 7));
+            assert(h == 128 && rgba[0] == (!std::strcmp(name, "gd_bills_pc") ? 6 : !std::strcmp(name, "gd_digamma") ? 5 : 7));
             ++icons;
         } else {
             assert(w == 512 && h == 1024 && rgba[0] == 255 && rgba[2] == 32);
@@ -147,6 +147,7 @@ void fake_ui() {
     ui.phone_app_add = [](void*, const char*, const char* label, uint64_t key, uint32_t* id) {
         assert(key);
         if (!std::strcmp(label, "Game Boy Color")) *id = 100;
+        else if (!std::strcmp(label, "Digamma")) *id = 102;
         else { assert(!std::strcmp(label, "Bill's PC")); *id = 101; }
         return VISE_ERR_UNAVAILABLE; // Pending home fill with id assigned.
     };
@@ -201,6 +202,9 @@ extern "C" uint64_t gd_frame(unsigned char* rgba, size_t n, uint64_t last) {
 extern "C" int gd_icon(unsigned char* rgba, size_t n) {
     assert(n == 128 * 128 * 4); rgba[0] = 7; return 1;
 }
+extern "C" int gd_digamma_icon(unsigned char* rgba, size_t n) {
+    assert(n == 128 * 128 * 4); rgba[0] = 5; return 1;
+}
 extern "C" int gd_pc_icon(unsigned char* rgba, size_t n) {
     assert(n == 128 * 128 * 4); rgba[0] = 6; return 1;
 }
@@ -229,7 +233,7 @@ int main() {
     host.abi_minor++;
     assert(vise_plugin_init(&host, &info) == VISE_OK && initialized == 1);
     fake_ui(); step(); step(1100);
-    assert(icons == 2 && !running && !pause_blocked);
+    assert(icons == 3 && !running && !pause_blocked);
     test_bentley = true; selected = 100; step(); assert(!running && !overlay);
     test_bentley = false; overlay = 77; selected = 101; step(); assert(!running && overlay == 77);
     overlay = 0; load_fails = true; selected = 100; step(); assert(!running && !overlay);
@@ -270,6 +274,12 @@ int main() {
     const auto previous = world_ticks;
     gameplay_sticks = true;
     blocked.clear();
+    // Digamma displays its own phone UI and never drives the 3D model.
+    selected = 102; step(); step(); step();
+    assert(blocked == walking);
+    assert(running == 5 && overlay == 102 && display == 44 && world_ticks == previous);
+    home = false; step(); assert(!running && display == 42);
+    home = true; blocked.clear();
     selected = 101; step(); step(); step();
     assert(blocked == normal);
     assert(running == 3 && overlay == 101 && display == 44 && world_ticks == previous);
@@ -335,10 +345,10 @@ int main() {
     assert(!running && !overlay && canvas_draws == 3 && hud_sprites == 1);
     prop = true;
     vise_plugin_shutdown(&host);
-    assert(removed == 2 && shutdown_count == 1 && resets > 0 && closed == 8);
-    requested_tiles = 1;
+    assert(removed == 3 && shutdown_count == 1 && resets > 0 && closed == 9);
+    requested_tiles = 2;
     assert(vise_plugin_init(&host, &info) == VISE_OK);
-    fake_ui(); step(); assert(icons == 3 && tiles[1].id == 0);
+    fake_ui(); step(); assert(icons == 5 && tiles[1].id == 102 && tiles[2].id == 0);
     // Close before a queued bind lands. The following tick must restore it.
     defer_bind = true; selected = 100; step(); step(); step();
     assert(display == 90 && pending_bind == 44);
@@ -378,6 +388,6 @@ int main() {
     assert(running == 1 && overlay == 100 && display == 44);
     vise_plugin_shutdown(&host);
     assert(!running && display == 92 && !overlay && allocated == deallocated);
-    assert(removed == 3 && shutdown_count == 2);
+    assert(removed == 5 && shutdown_count == 2);
     std::puts("PASS: VISE ABI, phone-only tiles, delayed binds, model ticks, failed uploads, HUD, pause, put away, re-open, restore and shutdown.");
 }

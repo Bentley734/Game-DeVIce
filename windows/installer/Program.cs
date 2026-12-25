@@ -8,13 +8,13 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("Game DeVIce Setup")]
-[assembly: AssemblyProduct("Game DeVIce for Windows")]
-[assembly: AssemblyDescription("Windows x64 installer for VODKA and LMB")]
+[assembly: AssemblyTitle("Game DeVIce + Digamma Setup")]
+[assembly: AssemblyProduct("Game DeVIce + Digamma for Windows")]
+[assembly: AssemblyDescription("Game Boy Color and Digamma for VODKA and LMB")]
 [assembly: AssemblyCompany("Bentley734")]
-[assembly: AssemblyVersion("0.5.1.17")]
-[assembly: AssemblyFileVersion("0.5.1.17")]
-[assembly: AssemblyInformationalVersion("0.5.1-r13.2")]
+[assembly: AssemblyVersion("0.5.1.18")]
+[assembly: AssemblyFileVersion("0.5.1.18")]
+[assembly: AssemblyInformationalVersion("0.5.1-r14")]
 
 namespace GameDeviceSetup
 {
@@ -26,7 +26,7 @@ namespace GameDeviceSetup
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try { Application.Run(new SetupForm()); }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "Game DeVIce Setup", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            catch (Exception ex) { MessageBox.Show(ex.Message, "Game DeVIce + Digamma Setup", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
     }
 
@@ -120,7 +120,7 @@ namespace GameDeviceSetup
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            Text = "Game DeVIce Setup";
+            Text = "Game DeVIce + Digamma Setup";
             BackColor = Dark;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var space = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -187,7 +187,7 @@ namespace GameDeviceSetup
         void Choose()
         {
             Page("01   /   03      SETUP","Choose your launcher");
-            Note("Close the game before installing. You’ll need VISE in the launcher you choose.",0,44);
+            Note("Close the game and Digamma first. Both phone apps need VISE in your chosen launcher.",0,44);
             var a = ButtonAt("VODKA",0,55,183,46,delegate { SelectLauncher(true); });
             var b = ButtonAt("LMB",193,55,183,46,delegate { SelectLauncher(false); });
             a.Selected = vodka; b.Selected = !vodka;
@@ -263,13 +263,15 @@ namespace GameDeviceSetup
         }
         void Warn(Exception ex)
         {
-            MessageBox.Show(this,ex.Message,"Game DeVIce Setup",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            MessageBox.Show(this,ex.Message,"Game DeVIce + Digamma Setup",MessageBoxButtons.OK,MessageBoxIcon.Warning);
         }
         void Review()
         {
             root = destination.Text.Trim().Trim('"');
+            UseWaitCursor = true;
             try { plan = new Installer(root,vodka,model,gameDir,automatic); }
             catch (Exception ex) { Warn(ex); return; }
+            finally { UseWaitCursor = false; }
             ShowPlan();
         }
         internal void ShowPlan()
@@ -278,12 +280,11 @@ namespace GameDeviceSetup
             Page("02   /   03      REVIEW",verb + " for " + (vodka ? "VODKA" : "LMB"));
             var path = LabelAt(pane,plan.Root,0,0,376,44,copy,Soft);
             path.AutoEllipsis = true;
-            string summary = (plan.AlreadyInstalled ? "Verify the r13.2 plugin and repair missing files." :
-                plan.Update ? "Back up the existing plugin and replace it with r13.2." : "Add GameDevice.asi and six ROM folders.") +
-                "\r\n\r\n" + plan.MeshInfo +
-                (plan.EnableLoader ? "\r\n\r\nEnable the installed VISE stream loader for Game DeVIce only." : "") +
-                (plan.ParkPlayer ? "\r\n\r\nMove mods\\Digamma to mods\\Digamma-Desktop to avoid two active players." : "") +
-                "\r\n\r\nKeep your cartridges, saves and preferences.";
+            string summary = (plan.AlreadyInstalled ? "Verify GameDevice.asi r14 and repair missing files." :
+                plan.Update ? "Back up GameDevice.asi and update it to r14." : "Install GameDevice.asi r14 for both phone apps.") +
+                "\r\n" + plan.MeshInfo +
+                (plan.EnableLoader ? "\r\nEnable the installed VISE stream loader for Game DeVIce only." : "") +
+                "\r\n\r\n" + plan.LibrarySummary(false);
             TextArea(pane,summary,0,56,376,275,copy);
             ButtonAt("Back",0,351,106,48,Choose);
             ButtonAt(plan.Full ? verb : verb + " standard display",116,351,260,48,RunInstall,true);
@@ -300,8 +301,9 @@ namespace GameDeviceSetup
         {
             Page("03   /   03      COMPLETE","Ready to play");
             string details = (plan.Full ? "Full 3D model ready." : "Standard display installed.") +
-                "\r\n\r\nAdd your own cartridges to the ROM folders, launch " + (vodka ? "VODKA" : "LMB with Clean Session off") +
-                " and open Game Boy Color on the phone.\r\n\r\nPress Triangle, Y or F2 in the library to choose a shell. Use Ctrl+Shift+G for the HUD." +
+                " Launch " + (vodka ? "VODKA" : "LMB with Clean Session off") +
+                " and open Game Boy Color or Digamma on iFruit. Press Down on the bottom row for the next page." +
+                "\r\n\r\n" + plan.LibrarySummary(true) +
                 (plan.Backup == null ? "" : "\r\n\r\nPrevious files saved in\r\n" + plan.Backup);
             TextArea(pane,details,0,3,376,266,copy);
             ButtonAt("Open ROM folders",0,282,193,43,delegate { Open(Package.Data + @"\roms"); });

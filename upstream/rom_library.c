@@ -1,7 +1,9 @@
 #include "rom_library.h"
 #include "emulation.h"
 
+#ifndef GD_SHARED_LIBRARY
 #include <dirent.h>
+#endif
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,6 +114,9 @@ void digamma_rom_create_folders(const char *directory)
     }
 }
 
+/* The combined Windows build enumerates both front ends via Rust's UTF-8
+ * scanner. It only needs the portable key helpers from this translation unit. */
+#ifndef GD_SHARED_LIBRARY
 static int scan_folder(struct digamma_rom_library *library, const char *directory,
                        const char *path, const struct rom_folder *folder)
 {
@@ -168,3 +173,4 @@ int digamma_rom_scan(struct digamma_rom_library *library, const char *directory)
     qsort(library->names, library->count, sizeof library->names[0], by_name);
     return 0;
 }
+#endif

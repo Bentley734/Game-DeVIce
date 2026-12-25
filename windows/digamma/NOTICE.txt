@@ -1,0 +1,74 @@
+This fork uses the controller frontend, default Digamma iFruit icon and
+built-in skins from Digamma-PC. Its original notice follows for attribution.
+The separate desktop player, host DLL, optional libretro cores and extra
+skin folder described below are not part of this package.
+
+Digamma for Windows v0.5.5
+https://github.com/Bentley734/Digamma-PC
+
+Digamma and original theme artwork
+https://github.com/Bentley734/Digamma
+Based on 54df98b425aa8585c283c0bd4c79fb15aeb2fd7a
+GNU GPL v3. See LICENSE and the individual files for terms.
+The shared phone renderer uses supplied project art, including the
+themed app icons and the GameShark fin. The renderer is in phone/.
+The software license applies to the code. Third-party artwork, names,
+characters and trademarks remain the property of their respective owners.
+
+Pikachu, Bulbasaur, Charmander and Squirtle use supplied Delta artwork.
+Rayquaza SP uses the supplied green Game Boy Advance SP skin. The skins
+folder includes nine additional supplied designs. The Pokémon characters
+and the Pokémon, Game Boy, Nintendo, Analogue Pocket and Delta marks
+belong to their respective owners. Digamma PC is an independent project.
+
+The Windows adaptation adds a native player and audio output, an optional
+libretro frontend, a desktop window and a VODKA phone adapter. Source and
+build scripts are in the accompanying Digamma checkout under pc/ and
+build_pc.py. Original core revisions and notices are in vendor/ and cores/.
+
+Digamma.dll uses larp-phone-mod 1.0.1 by aaddrruuss, GNU GPL v3 only
+https://github.com/aaddrruuss/larp-phone-mod/tree/4406d43eea249800cb8f4a37fd61f701cab47ef3
+Phone renderer derived from ReVIctory by zeex64, SovietBearz0r and contributors
+https://github.com/ReTerryDavis/ReVIctory
+Bentley734 adapted the shared host for Digamma, Sixify, Netsix and
+GameShark. See phone/LICENSE and phone/Cargo.lock in the source ZIP.
+Rust crate notices are in licenses/rust/ inside the Windows player.
+The matching source archives are in vendor/phone-crates/.
+
+Optional Windows x64 libretro cores
+
+The main Windows ZIP includes these five unmodified Libretro buildbot
+DLLs from December 13, 2026. The built-in-only ZIP omits them. Each DLL
+can be used independently in compatible libretro frontends or removed
+from cores/. Each retains its own terms. See licenses/libretro/<core>/
+in the main ZIP for the full notices, upstream commit and DLL SHA-256.
+
+SameBoy (GB and GBC), Lior Halphon. Expat license for the core.
+https://github.com/libretro/SameBoy/tree/90e2899574b7b63c59dce8a7276783426d52a068
+https://git.libretro.com/libretro/SameBoy/-/jobs/3022995
+
+mGBA (GBA), Jeffrey Pfau and contributors. Mozilla Public License 2.0.
+https://github.com/libretro/mgba/tree/0756cfb071bf1031b60777cfa02efa360a015c32
+https://git.libretro.com/libretro/mgba/-/jobs/3025148
+
+Mesen (NES), Sour and contributors. GNU GPL v3.
+https://github.com/libretro/Mesen/tree/db07fcfce64cb09e95b4c61bff39d94c457eeddb
+https://git.libretro.com/libretro/Mesen/-/jobs/3026674
+
+bsnes (SNES), byuu and contributors. GNU GPL v3 or later.
+https://github.com/libretro/bsnes-libretro/tree/f9344df74b3a6de49996cd4841038443ef595502
+https://git.libretro.com/libretro/bsnes/-/jobs/3024229
+
+Genesis Plus GX (Genesis), Charles MacDonald, Eke-Eke and contributors.
+This core may not be sold or used in commercial products or activities.
+See licenses/libretro/genesis_plus_gx/LICENSE.txt and port-notices.txt,
+including the libretro port credits and LGPL terms for Nuked OPN2.
+https://github.com/libretro/Genesis-Plus-GX/tree/51348f65738b0c75f4b8b4488fbc67645e3769af
+https://git.libretro.com/libretro/Genesis-Plus-GX/-/jobs/3026536
+
+Source and build files for all five cores are in vendor/libretro-cores/
+inside the accompanying Digamma-PC-v0.5.5-source.zip, available free at
+https://github.com/Bentley734/Digamma-PC/releases/tag/v0.5.5
+Extract each core's ZIP and use its .gitlab-ci.yml Windows x64 job with
+the included Windows templates. No game cartridges or user BIOS files
+are supplied with the player.

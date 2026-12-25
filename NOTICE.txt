@@ -3,6 +3,12 @@ Game DeVIce for Windows, modified 2026-12-24
 Windows x64 VISE adaptation of StrawberryEggRoll's Game DeVIce v0.5.1
 https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1
 
+The r14 combined fork includes the controller UI, iFruit icon and built-in
+skins from Bentley734's Digamma-PC, adapted to use one worker and one set of
+cartridges, saves and clocks. See windows/digamma/NOTICE.txt in the source
+or licenses/windows/digamma/NOTICE.txt in the installed package.
+https://github.com/Bentley734/Digamma-PC
+
 The Windows port adds game UI, input, audio, save path and build adapters.
 The Windows bridge and controller reader adapt Bentley734's BentleyPhone,
 Keyside and Digamma-PC code. The Windows rendering uses the modified Wikiti mesh

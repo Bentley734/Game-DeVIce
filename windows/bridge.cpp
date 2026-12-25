@@ -26,13 +26,14 @@ int gd_gta_sticks();
 uint64_t gd_frame(unsigned char* rgba, size_t capacity, uint64_t last);
 int gd_icon(unsigned char* rgba, size_t capacity);
 int gd_pc_icon(unsigned char* rgba, size_t capacity);
+int gd_digamma_icon(unsigned char* rgba, size_t capacity);
 void gd_world(const vise_host_api_v1* api, uint64_t phone_lo, uint64_t phone_hi);
 extern IMAGE_DOS_HEADER __ImageBase;
 }
 
 namespace {
 constexpr uint32_t width = 512, height = 1024;
-constexpr int phone_mode = 1, hud_mode = 2, pc_mode = 3, pause_hud = 4;
+constexpr int phone_mode = 1, hud_mode = 2, pc_mode = 3, pause_hud = 4, digamma_mode = 5;
 const vise_host_api_v1* api;
 vise_gameui_api_v1 ui{};
 vise_handle_t tick_id{}, hud_id{}, pause_id{};
@@ -54,7 +55,9 @@ struct Tile {
     uint64_t icon = 0;
     uint32_t id = 0;
 };
-Tile tiles[] = {{"gd_handheld", "Game Boy Color", phone_mode}, {"gd_bills_pc", "Bill's PC", pc_mode}};
+Tile tiles[] = {{"gd_handheld", "Game Boy Color", phone_mode},
+                {"gd_digamma", "Digamma", digamma_mode},
+                {"gd_bills_pc", "Bill's PC", pc_mode}};
 Tile* owner;
 Tile* dismissed;
 bool owner_reselected;
@@ -163,7 +166,9 @@ void register_tiles() {
         if (t.id) continue;
         if (!t.icon) {
             static uint8_t icon[128 * 128 * 4];
-            if (!(i ? gd_pc_icon : gd_icon)(icon, sizeof icon)) continue;
+            auto draw_icon = t.mode == pc_mode ? gd_pc_icon :
+                             t.mode == digamma_mode ? gd_digamma_icon : gd_icon;
+            if (!draw_icon(icon, sizeof icon)) continue;
             if (ui.picture_rgba(ui.ctx, t.key, 128, 128, icon, sizeof icon, &t.icon) != VISE_OK || !t.icon) {
                 t.icon = 0;
                 continue;
@@ -634,12 +639,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!vise_host_compatible(host) || !info || !host->register_tick ||
         !host->unregister_tick || !host->invoke_native) return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, VIEW("Game DeVIce"),
-             VIEW("0.5.1-r13.2"), VIEW("StrawberryEggRoll / Bentley734")};
+             VIEW("0.5.1-r14"), VIEW("StrawberryEggRoll / Bentley734")};
     static wchar_t path[32768];
     if (!data_path(path)) return VISE_ERR_INTERNAL;
     api = host;
     tile_count = gd_init(path);
-    if (tile_count < 1 || tile_count > 2) { log("initialization failed"); return VISE_ERR_INTERNAL; }
+    if (tile_count < 2 || tile_count > 3) { log("initialization failed"); return VISE_ERR_INTERNAL; }
     load_shortcut(path);
     auto rc = host->register_tick(host->ctx, tick, nullptr, &tick_id);
     if (rc != VISE_OK) { gd_shutdown(); return rc; }
@@ -660,7 +665,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         log("VISE overlay unavailable, using native HUD");
     }
     shortcut_was_down = shortcut_down();
-    log("initialized 0.5.1-r13.2", tile_count);
+    log("initialized 0.5.1-r14", tile_count);
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {

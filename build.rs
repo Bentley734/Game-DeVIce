@@ -76,7 +76,7 @@ fn main() {
     if windows() {
         println!("cargo:rerun-if-changed=windows/sony.c");
         cc::Build::new().file("windows/sony.c").compile("gd_sony");
-        common.flag("-fms-extensions").file("src/access/windows_runtime.c");
+        common.flag("-fms-extensions").define("GD_SHARED_LIBRARY", None).file("src/access/windows_runtime.c");
     } else {
         common.file("upstream/emulation.c").file("upstream/save_file.c");
     }
@@ -169,6 +169,17 @@ fn main() {
     compile(gen_, "digamma_genesis");
 
     if windows() {
+        // Link Digamma's phone UI into the same plugin and emulator worker.
+        println!("cargo:rerun-if-changed=windows/digamma");
+        let mut ui = base();
+        ui.flag("-fms-extensions").include("windows/digamma");
+        for unit in ["player", "view", "skins", "skin_png"] {
+            ui.file(format!("windows/digamma/{unit}.c"));
+        }
+        compile(ui, "gd_digamma");
+        for lib in ["gdi32", "ole32", "windowscodecs", "uuid"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
         println!("cargo:rerun-if-env-changed=LLVM_MINGW");
         println!("cargo:rustc-link-lib=shlwapi");
         println!("cargo:rustc-link-lib=shell32");

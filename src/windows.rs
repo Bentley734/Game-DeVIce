@@ -2,6 +2,7 @@
 //! The VISE script thread only changes the session and consumes complete frames.
 pub(crate) mod atlas;
 pub mod audio;
+mod digamma;
 mod extras;
 mod input;
 pub(crate) mod plate;
@@ -38,6 +39,7 @@ static SONY_SESSION: AtomicU64 = AtomicU64::new(0);
 static STICKS_SESSION: AtomicU64 = AtomicU64::new(0);
 static HOLD_HEIGHT: AtomicUsize = AtomicUsize::new(grip::DEFAULT_HEIGHT);
 const PAUSE_HUD: u64 = 4;
+const DIGAMMA: u64 = 5;
 static SHELL_ID: AtomicU32 = AtomicU32::new(0);
 // A new session never receives a stale frame or a late close from a previous one.
 static SESSION: AtomicU64 = AtomicU64::new(0);
@@ -78,7 +80,7 @@ unsafe extern "C" fn gd_init(data: *const u16) -> i32 {
             return 0;
         }
         let prefs = settings::Settings::read(&data);
-        let count = if prefs.extras { 2 } else { 1 };
+        let count = if prefs.extras { 3 } else { 2 };
         EXTRAS.store(prefs.extras, Release);
         SHELL_ID.store(prefs.values.main(SHELL) as u32, Release);
         world::SLATE_REQUESTED.store(prefs.slate, Release);
@@ -128,7 +130,7 @@ extern "C" fn gd_shutdown() {
 }
 #[unsafe(no_mangle)]
 extern "C" fn gd_open(mode: i32) -> i32 {
-    if !(1..=PAUSE_HUD as i32).contains(&mode)
+    if !(1..=DIGAMMA as i32).contains(&mode)
         || !RUNNING.load(Acquire)
         || (mode == 3 && !EXTRAS.load(Acquire))
     {
@@ -168,7 +170,7 @@ extern "C" fn gd_sony_active() -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn gd_gta_sticks() -> i32 {
     let session = SESSION.load(Acquire);
-    i32::from(matches!(session & 255, 1 | 2) && STICKS_SESSION.load(Acquire) == session)
+    i32::from(matches!(session & 255, 1 | 2 | DIGAMMA) && STICKS_SESSION.load(Acquire) == session)
 }
 // The pose worker follows the live cartridge, including temporary returns to the menu.
 pub(crate) fn hold_height() -> usize {
@@ -230,6 +232,11 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
         let mode = session & 255;
         if mode == 0 {
             std::thread::park_timeout(Duration::from_millis(250));
+            continue;
+        }
+        if mode == DIGAMMA {
+            digamma::run(&data, session, m, &mut out);
+            emu::set_volume(prefs.values.main(VOLUME) as f32);
             continue;
         }
         let mut desk = None;
@@ -366,14 +373,18 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
             app.close(m);
             let _ = std::fs::write(file, zoom.to_string());
         }
-        // Keep the existing reader just long enough to see the release. The
-        // script thread is already free to restore the phone and camera.
-        if EXIT_CONFIRM.load(Acquire) == session {
-            while gd_exit_held() != 0 && input::focused() && confirm_held(&input.sample()) {
-                std::thread::park_timeout(Duration::from_millis(8));
-            }
-            EXIT_CONFIRM.store(0, Release);
+        wait_release(session, &mut input);
+    }
+}
+
+fn wait_release(session: u64, input: &mut input::Input) {
+    // Keep the existing reader just long enough to see the release. The
+    // script thread is already free to restore the phone and camera.
+    if EXIT_CONFIRM.load(Acquire) == session {
+        while gd_exit_held() != 0 && input::focused() && confirm_held(&input.sample()) {
+            std::thread::park_timeout(Duration::from_millis(8));
         }
+        EXIT_CONFIRM.store(0, Release);
     }
 }
 
@@ -1191,10 +1202,10 @@ mod tests {
         let data = emu::tests::folder("windows-worker");
         let wide: Vec<u16> = data.as_os_str().encode_wide().chain(Some(0)).collect();
         std::fs::write(data.join("settings.ini"), "extras=1\nmodel=0\n").unwrap();
-        assert_eq!(unsafe { gd_init(wide.as_ptr()) }, 2);
+        assert_eq!(unsafe { gd_init(wide.as_ptr()) }, 3);
         let mut pixels = vec![0u8; BYTES];
         let mut last = 0;
-        for mode in [2, 1, 3, 4, 2] {
+        for mode in [2, 1, 5, 3, 4, 5, 1, 2] {
             assert_eq!(gd_open(mode), 1);
             assert_eq!(gd_gta_sticks(), 0);
             assert_eq!(hold_height(), 0);
@@ -1210,7 +1221,7 @@ mod tests {
                     if mode == 2 || mode == 4 {
                         assert_eq!(pixels[3], 0);
                     }
-                    if mode == 1 {
+                    if mode == 1 || mode == 5 {
                         assert_eq!(pixels[3], 255);
                     }
                     last = seq;

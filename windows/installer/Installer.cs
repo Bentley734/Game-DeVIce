@@ -76,6 +76,7 @@ namespace GameDeviceSetup
         const string Scope = "[vfs]\r\nenabled=false\r\nenable_stream_overrides=true\r\nallow_rpf_overrides=false\r\nenable_xml_patches=false\r\nmods_dir=mods/GameDevice/NoLoose\r\nstream_dir=mods/stream/GameDevice\r\n";
         const string Legacy = @"mods\Digamma";
         const string Parked = @"mods\Digamma-Desktop";
+        const string Library = Package.Data + @"\roms";
         const string Stream = @"mods\stream";
         internal readonly string Root;
         internal readonly bool Vodka;
@@ -90,6 +91,184 @@ namespace GameDeviceSetup
         readonly List<string> folders = new List<string>();
         readonly Stack<Action> undo = new Stack<Action>();
         string existingMesh;
+
+        // Local cartridges never become part of Package.Read() or a release archive.
+        sealed class LocalCopy
+        {
+            internal string Source, Destination, Digest;
+        }
+        readonly List<LocalCopy> imports = new List<LocalCopy>();
+        readonly List<string> conflicts = new List<string>();
+        readonly List<string> libraries = new List<string>();
+        internal int ImportCount { get { return imports.Count - AppearanceCount; } }
+        internal int AppearanceCount { get; private set; }
+        internal int ConflictCount { get { return conflicts.Count; } }
+        internal int Identical, Skipped;
+
+        static string SystemFolder(string file)
+        {
+            if (file.LastIndexOf('.') <= 0) return null;
+            switch (Path.GetExtension(file).ToLowerInvariant())
+            {
+                case ".gb": return "GB";
+                case ".gbc": return "GBC";
+                case ".gba": return "GBA";
+                case ".nes": return "NES";
+                case ".sfc": case ".smc": return "SNES";
+                case ".bin": case ".md": case ".gen": return "Genesis";
+                default: return null;
+            }
+        }
+
+        // Match the size and archive checks made by upstream/emulation.c.
+        static bool CartridgeFile(string path)
+        {
+            using (var input = File.OpenRead(path))
+            {
+                if (input.Length == 0 || input.Length > 32 * 1024 * 1024) return false;
+                var prefix = new byte[6];
+                int n = input.Read(prefix, 0, prefix.Length);
+                return !(n >= 4 && prefix[0] == 'P' && prefix[1] == 'K' &&
+                        (prefix[2] == 3 && prefix[3] == 4 || prefix[2] == 5 && prefix[3] == 6 ||
+                         prefix[2] == 7 && prefix[3] == 8) ||
+                    n >= 3 && prefix[0] == 0x1f && prefix[1] == 0x8b && prefix[2] == 8 ||
+                    n >= 4 && prefix[0] == 'R' && prefix[1] == 'a' && prefix[2] == 'r' && prefix[3] == '!' ||
+                    n >= 6 && prefix.SequenceEqual(new byte[] { 0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c }));
+            }
+        }
+
+        // Enumerate each level explicitly so a junction cannot lead outside roms.
+        IEnumerable<string> LegacyFiles(string relative)
+        {
+            foreach (var path in Directory.GetFileSystemEntries(At(relative)).OrderBy(p => p, StringComparer.Ordinal))
+            {
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) { ++Skipped; continue; }
+                string name = Path.GetFileName(path);
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    foreach (string child in LegacyFiles(Path.Combine(relative, name))) yield return child;
+                }
+                else if (SystemFolder(name) != null) yield return Path.Combine(relative, name);
+            }
+        }
+
+        void PlanLibrary()
+        {
+            foreach (var old in new[] { Legacy, Parked })
+            {
+                string dir = old + @"\roms";
+                if (Directory.Exists(At(dir))) libraries.Add(dir);
+            }
+            if (libraries.Count == 0) return;
+
+            // The player scans the root and six system folders. A root copy must
+            // not be duplicated under a system, which would split its save path.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var hashes = new HashSet<string>();
+            foreach (string dir in new[] { At(Library) }.Concat(folders))
+            {
+                if (!Directory.Exists(dir)) continue;
+                foreach (var path in Directory.GetFileSystemEntries(dir))
+                {
+                    string name = Path.GetFileName(path);
+                    if (SystemFolder(name) == null) continue;
+                    names.Add(name);
+                    if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0 &&
+                        new FileInfo(path).Length <= 32 * 1024 * 1024)
+                        hashes.Add(Package.FileHash(path));
+                }
+            }
+            foreach (var source in libraries.SelectMany(LegacyFiles))
+            {
+                string path = At(source), name = Path.GetFileName(path);
+                if (!CartridgeFile(path)) { ++Skipped; continue; }
+                string hash = Package.FileHash(path);
+                if (hashes.Contains(hash)) { ++Identical; continue; }
+                if (!names.Add(name)) { conflicts.Add(source); continue; }
+                string dest = Path.Combine(Library, SystemFolder(name), name);
+                At(dest);
+                imports.Add(new LocalCopy { Source = source, Destination = dest, Digest = hash });
+                hashes.Add(hash);
+            }
+        }
+
+        // Bring the chosen mobile theme and drop-in skins forward once.
+        // Never replace a local setting, import a DLL or guess at save formats.
+        void PlanAppearance()
+        {
+            string from = ParkPlayer ? Legacy : Parked;
+            if (!File.Exists(At(from + @"\Player.dll"))) return;
+            var candidates = new List<string> { "preferences.bin" };
+            var skins = At(from + @"\skins");
+            if (Directory.Exists(skins))
+                foreach (string path in Directory.EnumerateFiles(skins, "*.png").OrderBy(x => x, StringComparer.Ordinal))
+                    if (Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase) &&
+                        (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+                        candidates.Add(@"skins\" + Path.GetFileName(path));
+            foreach (string rel in candidates)
+            {
+                string source = Path.Combine(from, rel), dest = Path.Combine(Package.Data, rel);
+                string path = At(source), target = At(dest);
+                if (!File.Exists(path) || File.Exists(target) || Directory.Exists(target)) continue;
+                var size = new FileInfo(path).Length;
+                if (rel == "preferences.bin")
+                {
+                    if (!(size == 6 || size == 7 || size == 8 || size == 10 ||
+                          size == 528 || size == 530 || size == 532)) continue;
+                }
+                else
+                {
+                    if (size < 8 || size > 32 * 1024 * 1024) continue;
+                    using (var stream = File.OpenRead(path))
+                    {
+                        byte[] magic = new byte[8];
+                        if (stream.Read(magic, 0, 8) != 8 ||
+                            !magic.SequenceEqual(new byte[] {137, 80, 78, 71, 13, 10, 26, 10})) continue;
+                    }
+                }
+                imports.Add(new LocalCopy { Source = source, Destination = dest, Digest = Package.FileHash(path) });
+                ++AppearanceCount;
+            }
+        }
+
+        bool SameLibrary(Installer fresh)
+        {
+            return libraries.SequenceEqual(fresh.libraries) && conflicts.SequenceEqual(fresh.conflicts) &&
+                Identical == fresh.Identical && Skipped == fresh.Skipped && imports.Count == fresh.imports.Count &&
+                imports.Zip(fresh.imports, (a,b) => a.Source == b.Source && a.Destination == b.Destination &&
+                    a.Digest == b.Digest).All(same => same);
+        }
+
+        internal string LibrarySummary(bool installed)
+        {
+            var text = new StringBuilder("Game Boy Color and Digamma share saves and states. Both read games from ").Append(Library).Append(".");
+            if (libraries.Count != 0)
+            {
+                text.Append(installed ? "\r\n\r\nCopied " : "\r\n\r\nCopy ").Append(ImportCount)
+                    .Append(ImportCount == 1 ? " missing ROM" : " missing ROMs");
+                if (!installed) text.Append(" from ").Append(String.Join(" and ", libraries));
+                text.Append(".");
+                if (Identical != 0) text.Append(" Already present (").Append(Identical).Append(").");
+                if (Skipped != 0) text.Append(" Skipped links or unsupported files (").Append(Skipped).Append(").");
+                if (conflicts.Count != 0) text.Append(" Skipped name conflicts (").Append(conflicts.Count).Append("). See below.");
+            }
+            if (AppearanceCount > 0)
+                text.Append(installed ? "\r\n\r\nCopied " : "\r\n\r\nCopy ").Append(AppearanceCount)
+                    .Append(" Digamma settings or skin file(s). Existing files take priority.");
+            if (ParkPlayer)
+                text.Append(installed ? "\r\n\r\nMoved " : "\r\n\r\nMove ").Append(Legacy).Append(" to ").Append(Parked)
+                    .Append(" to prevent a duplicate Digamma tile. The original desktop player stays available there.");
+            if (libraries.Count != 0 || ParkPlayer)
+                text.Append("\r\nOriginal ROMs, saves, states, cores and profiles stay with the desktop player.");
+            if (conflicts.Count != 0)
+            {
+                text.Append("\r\n\r\nExisting names take priority. To keep both versions, copy these games under different names.");
+                foreach (var path in conflicts)
+                    text.Append("\r\n").Append(installed && ParkPlayer ? Parked + path.Substring(Legacy.Length) : path);
+            }
+            return text.ToString();
+        }
 
         internal static string DefaultRoot(bool vodka)
         {
@@ -331,6 +510,8 @@ namespace GameDeviceSetup
                 Require(!File.Exists(leaf), "A file blocks the library folder " + leaf);
                 folders.Add(leaf);
             }
+            PlanLibrary();
+            PlanAppearance();
         }
 
         void Make(string path)
@@ -349,10 +530,11 @@ namespace GameDeviceSetup
             undo.Push(delegate { if (directory) Directory.Move(b,a); else File.Move(b,a); });
         }
 
-        void Put(string rel)
+        void Put(string rel, LocalCopy sourceFile = null)
         {
             string path = At(rel);
-            string old = expected[rel], hash = Package.Hash(files[rel]);
+            string old = sourceFile == null ? expected[rel] : null;
+            string hash = sourceFile == null ? Package.Hash(files[rel]) : sourceFile.Digest;
             Require((File.Exists(path) ? Package.FileHash(path) : null) == old,
                 "A file changed after review. Start again.\n" + path);
             if (old == hash) return;
@@ -372,7 +554,8 @@ namespace GameDeviceSetup
                 using (var f = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     staged = true;
-                    f.Write(files[rel],0,files[rel].Length);
+                    if (sourceFile == null) f.Write(files[rel],0,files[rel].Length);
+                    else using (var source = File.OpenRead(At(sourceFile.Source))) source.CopyTo(f);
                 }
                 Require(Package.FileHash(stage) == hash, "Could not verify the staged file.");
                 if (old == null) File.Move(stage,path); else File.Replace(stage,path,save);
@@ -393,7 +576,7 @@ namespace GameDeviceSetup
             CheckStopped(Root);
             // Recheck the same plan after the user reads the review screen.
             var fresh = new Installer(Root, Vodka, donor, selectedGame, automatic);
-            Require(fresh.EnableLoader == EnableLoader && fresh.ParkPlayer == ParkPlayer &&
+            Require(SameLibrary(fresh) && fresh.EnableLoader == EnableLoader && fresh.ParkPlayer == ParkPlayer &&
                 fresh.Full == Full && fresh.gameSource == gameSource && fresh.MeshInfo == MeshInfo &&
                 fresh.existingMesh == existingMesh && fresh.files.Count == files.Count &&
                 files.Keys.All(k => fresh.files.ContainsKey(k) && fresh.expected[k] == expected[k]
@@ -402,6 +585,7 @@ namespace GameDeviceSetup
             {
                 foreach (string path in folders) Make(path);
                 foreach (string rel in files.Keys.Where(k => k != Package.Plugin)) Put(rel);
+                foreach (var local in imports) Put(local.Destination, local);
                 if (ParkPlayer) Move(Legacy,Parked,true);
                 if (EnableLoader) Move(ParkedLoader,ActiveLoader,false);
                 Put(Package.Plugin);

@@ -20,7 +20,10 @@ EXTRA_FILES = {
     'tests/demo.gbc', 'tests/gba-clock.s', 'docs/windows-setup.png', 'docs/windows-shells.png',
     'windows/sdk/LICENSE', 'windows/sdk/game_ui.hpp', 'windows/sdk/vise.h',
     'windows/build.cmd', 'windows/plugin.cmd', 'windows/package.py',
-    'windows/screen_mesh.py',
+    'windows/screen_mesh.py', 'windows/digamma/LICENSE', 'windows/digamma/NOTICE.txt',
+    'windows/digamma/art/iphone.rgba',
+    *('windows/digamma/art/' + name + '.bgra' for name in [
+        'pocket-black', 'atomic-pink', 'pikachu', 'bulbasaur', 'charmander', 'squirtle', 'rayquaza-sp']),
 }
 DEMO_SHA256 = 'd5419783b4128647830b8f5fa7d0ab4553e91bc6b4fbb55d9ebca6deb340c143'
 
@@ -34,6 +37,8 @@ SOURCE_DIRS = {
     'src/art': {'.py'},
     'src/pk': {'.rs'},
     'src/windows': {'.rs'},
+    'src/emu': {'.rs'},
+    'windows/digamma': {'.c', '.h'},
     'tests': set(),
     'upstream': {'.c', '.h'},
     'windows': {'.cpp', '.hpp', '.c', '.h'},
@@ -116,7 +121,7 @@ def source_paths():
 
 def main():
     paths = source_paths()
-    name = 'Game-DeVIce-0.5.1-r13.2-VODKA-LMB'
+    name = 'Game-DeVIce-0.5.1-r14-VODKA-LMB'
     binary = Path('target/GameDevice.asi')
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     dest = Path('dist')
@@ -135,6 +140,8 @@ def main():
             mod.mkdir(base + 'roms/' + folder + '/')
         for f in ['WINDOWS.md', 'NOTICE.txt', 'LICENSE']:
             mod.write(f, base + f)
+        for f in ['windows/digamma/LICENSE', 'windows/digamma/NOTICE.txt']:
+            mod.write(f, base + 'licenses/' + f)
         for f in paths:
             if f.startswith(('upstream/', 'windows/sdk/')) and Path(f).stem.lower() in notices:
                 mod.write(f, base + 'licenses/' + f)

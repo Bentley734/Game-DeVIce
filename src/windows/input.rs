@@ -42,31 +42,59 @@ struct State {
     axes: [i16; 4],
 }
 
+const BUTTONS: [u32; 16] = [
+    PAD_DPAD_UP,
+    PAD_DPAD_DOWN,
+    PAD_DPAD_LEFT,
+    PAD_DPAD_RIGHT,
+    PAD_MENU,
+    PAD_VIEW,
+    PAD_LEFT_THUMB,
+    PAD_RIGHT_THUMB,
+    PAD_LEFT_SHOULDER,
+    PAD_RIGHT_SHOULDER,
+    0,
+    0,
+    PAD_A,
+    PAD_B,
+    PAD_X,
+    PAD_Y,
+];
+
+/// XINPUT_GAMEPAD, without XINPUT_STATE's packet number. This mirrors
+/// State::pad for all three input backends, including native Sony HID.
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct Gamepad {
+    pub(super) buttons: u16,
+    lt: u8,
+    rt: u8,
+    axes: [i16; 4],
+}
+const _: () = assert!(std::mem::size_of::<Gamepad>() == 12);
+
+impl From<&Pad> for Gamepad {
+    fn from(p: &Pad) -> Self {
+        let mut buttons = 0;
+        for (i, bit) in BUTTONS.into_iter().enumerate() {
+            if p.buttons & bit != 0 {
+                buttons |= 1 << i;
+            }
+        }
+        Self {
+            buttons,
+            lt: (p.left_trigger * 255.).round() as u8,
+            rt: (p.right_trigger * 255.).round() as u8,
+            axes: [p.left_x, p.left_y, p.right_x, p.right_y].map(|v| (v * 32767.).round() as i16),
+        }
+    }
+}
+
 impl State {
     fn pad(&self) -> Pad {
         let [left_x, left_y, right_x, right_y] = self.axes.map(|v| (v as f32 / 32767.).max(-1.));
         let mut buttons = 0;
-        for (i, bit) in [
-            PAD_DPAD_UP,
-            PAD_DPAD_DOWN,
-            PAD_DPAD_LEFT,
-            PAD_DPAD_RIGHT,
-            PAD_MENU,
-            PAD_VIEW,
-            PAD_LEFT_THUMB,
-            PAD_RIGHT_THUMB,
-            PAD_LEFT_SHOULDER,
-            PAD_RIGHT_SHOULDER,
-            0,
-            0,
-            PAD_A,
-            PAD_B,
-            PAD_X,
-            PAD_Y,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, bit) in BUTTONS.into_iter().enumerate() {
             if self.buttons & (1 << i) != 0 {
                 buttons |= bit;
             }
@@ -299,6 +327,16 @@ fn pad_layout() {
             | PAD_LEFT_SHOULDER
     );
     assert_eq!((p.left_y, p.right_y, p.right_trigger), (-1., 1., 1.));
+    let back = Gamepad::from(&p);
+    assert_eq!((back.buttons, back.lt, back.rt), (s.buttons, 127, 255));
+    for i in 0..16 {
+        let state = State {
+            buttons: 1 << i,
+            ..Default::default()
+        };
+        let expected = if i == 10 || i == 11 { 0 } else { state.buttons };
+        assert_eq!(Gamepad::from(&state.pad()).buttons, expected);
+    }
 }
 
 #[test]

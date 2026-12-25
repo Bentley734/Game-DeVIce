@@ -88,8 +88,11 @@ namespace GameDeviceSetup
             foreach (var doc in new[] { "WINDOWS.md", "NOTICE.txt", "LICENSE", "SHA256.txt", @"tools\screen_mesh.py" })
                 Check(payload[Data + doc].Length > 0, "Missing or empty " + doc);
             Check(payload.Keys.Any(k => k.StartsWith(Data + @"licenses\")), "No third-party notices");
-            Check(!payload.Keys.Any(k => k.EndsWith(".zdr") || k.EndsWith(".ini") ||
-                k.StartsWith(Data + @"roms\")), "Package contains player-specific files");
+            Check(payload.Keys.Count(k => k.EndsWith(".asi", StringComparison.OrdinalIgnoreCase)) == 1 &&
+                !payload.Keys.Any(k => k.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                k.EndsWith(".zdr") || k.EndsWith(".ini") || k.StartsWith(Data + @"roms\") ||
+                k.StartsWith(Data + @"saves\") || k.StartsWith(Data + @"states\")),
+                "Package contains an extra player or player-specific files");
         }
 
         static void Clean(bool vodka)
@@ -98,7 +101,7 @@ namespace GameDeviceSetup
             string initial = Snapshot(root);
             var first = new Installer(root, vodka, null);
             Check(!first.Full && !first.Update && !first.AlreadyInstalled && !first.EnableLoader &&
-                !first.ParkPlayer && initial == Snapshot(root), "Clean plan or dry run");
+                !first.ParkPlayer && first.ImportCount == 0 && initial == Snapshot(root), "Clean plan or dry run");
             first.Install();
             VerifyPayload(root);
             Check(!File.Exists(first.At(Config)) && !File.Exists(first.At(Installer.ActiveLoader)) &&
@@ -115,7 +118,11 @@ namespace GameDeviceSetup
             Write(root, Package.Plugin, "previous plugin");
             Write(root, Data + "WINDOWS.md", "previous docs");
             Write(root, Digamma + @"\Player.dll", "previous player");
+            Write(root, Digamma + @"\roms\GBC\upgrade.gbc", "legacy cartridge");
             Write(root, Digamma + @"\saves\saved.sav", "legacy save");
+            Write(root, Digamma + @"\states\saved.state", "legacy state");
+            Write(root, Digamma + @"\cores\old.dll", "legacy core");
+            Write(root, Digamma + @"\preferences.bin", "legacy preferences");
             foreach (var file in new[] { @"mods\Digamma.dll", @"plugins\BentleyPhone.asi",
                 Data + "settings.ini", Data + "consoles", Data + "hotkey.txt", Data + "last",
                 Data + @"roms\GBA\fixture.gba", Data + @"saves\GBA\fixture.gba.sav",
@@ -129,21 +136,108 @@ namespace GameDeviceSetup
             Previous(root);
             string before = Snapshot(root);
             var plan = new Installer(root, true, null);
-            Check(plan.Update && !plan.AlreadyInstalled && plan.ParkPlayer && !plan.EnableLoader &&
+            Check(plan.Update && !plan.AlreadyInstalled && plan.ParkPlayer && plan.ImportCount == 1 && !plan.EnableLoader &&
                 Snapshot(root) == before, "Unexpected upgrade plan");
             plan.Install();
             VerifyPayload(root);
             Check(File.ReadAllText(Path.Combine(plan.Backup, Package.Plugin)) == "previous plugin" &&
                 File.ReadAllText(Path.Combine(plan.Backup, Data + "WINDOWS.md")) == "previous docs", "Backup bytes");
             Check(!Directory.Exists(plan.At(Digamma)) &&
-                File.ReadAllText(plan.At(Parked + @"\Player.dll")) == "previous player" &&
-                File.ReadAllText(plan.At(Parked + @"\saves\saved.sav")) == "legacy save", "Parked player");
+                File.ReadAllText(plan.At(Data + @"roms\GBC\upgrade.gbc")) == "legacy cartridge" &&
+                !File.Exists(plan.At(Data + @"saves\saved.sav")) && !File.Exists(plan.At(Data + @"states\saved.state")) &&
+                !File.Exists(plan.At(Data + @"cores\old.dll")) && !File.Exists(plan.At(Data + "preferences.bin")),
+                "Upgrade copied legacy data other than the ROM");
             var current = new HashSet<string>(Snapshot(root).Split('\n'));
             foreach (var record in before.Split('\n'))
-                if (record.Contains(":") && !record.StartsWith(@"\" + Digamma + @"\") &&
-                    !payload.ContainsKey(record.Substring(1, record.IndexOf(':') - 1)))
+                if (record.StartsWith(@"\" + Digamma + @"\"))
+                    Check(current.Contains(@"\" + Parked + record.Substring(1 + Digamma.Length)),
+                        "Legacy files changed during parking " + record);
+                else if (record.Contains(":") && !payload.ContainsKey(record.Substring(1, record.IndexOf(':') - 1)))
                     Check(current.Contains(record), "Lost previous data " + record);
-            Check(!new Installer(root, true, null).ParkPlayer, "Already parked player should be left alone");
+            var repeat = new Installer(root, true, null);
+            Check(!repeat.ParkPlayer && repeat.ImportCount == 0 && repeat.Identical == 1,
+                "Already parked player should be left alone");
+        }
+
+        static void ImportLibrary()
+        {
+            string root = Fixture("parked-library", "larp.exe");
+            const string src = Parked + @"\roms\";
+            const string dest = Data + @"roms\";
+            var games = new[] { @"GB\one.gb", @"GBC\two.GBC", @"GBA\three.gba", @"NES\four.Nes",
+                @"SNES\five.sfc", @"SNES\six.smc", @"Genesis\seven.bin", @"Genesis\eight.md", @"Genesis\nine.gen" };
+            foreach (string game in games)
+                Write(root, src + @"nested\import\" + Path.GetFileName(game), game);
+            Write(root, src + "existing.gb", "already present");
+            Write(root, dest + "existing.gb", "already present");
+            Write(root, src + "renamed.gb", "already present");
+            Write(root, src + "DIFFERENT.GBC", "conflict");
+            Write(root, dest + @"GBC\different.gbc", "keep");
+            Write(root, src + "ignore.sav", "save");
+            Write(root, src + "not-a-game.gba.zip", "zip");
+            Write(root, src + "empty.gb");
+            Write(root, src + "archive.nes", "PK\u0003\u0004test");
+            Write(root, src + "large.bin");
+            using (var file = File.OpenWrite(Path.Combine(root, src + "large.bin"))) file.SetLength(33554433);
+            Write(root, Parked + @"\Player.dll", "desktop");
+            string originals = Snapshot(Path.Combine(root, Parked));
+            var plan = new Installer(root, false, null);
+            Check(!plan.ParkPlayer && plan.ImportCount == games.Length && plan.Identical == 2 &&
+                plan.Skipped == 3 && plan.ConflictCount == 1 && plan.LibrarySummary(false).Contains("DIFFERENT.GBC"),
+                "Incomplete library review");
+            plan.Install();
+            VerifyPayload(root);
+            foreach (string game in games)
+                Check(File.ReadAllText(plan.At(dest + game)) == game, "Missing game " + game);
+            Check(Directory.GetFiles(plan.At(Data + "roms"), "*", SearchOption.AllDirectories).Length == games.Length + 2 &&
+                File.ReadAllText(plan.At(dest + @"GBC\different.gbc")) == "keep" &&
+                File.ReadAllText(plan.At(dest + "existing.gb")) == "already present" &&
+                originals == Snapshot(plan.At(Parked)), "Import changed user data or copied extra files");
+            var repeat = new Installer(root, false, null);
+            string installed = Snapshot(root);
+            repeat.Install();
+            Check(repeat.ImportCount == 0 && repeat.Identical == games.Length + 2 && repeat.ConflictCount == 1 &&
+                installed == Snapshot(root), "Repeat import was not idempotent");
+        }
+
+        static void Appearance()
+        {
+            string root = Fixture("appearance");
+            Write(root, Parked + @"\Player.dll");
+            Write(root, Parked + @"\preferences.bin", "0123456789");
+            Write(root, Parked + @"\skins\Pocket White.png");
+            Write(root, Parked + @"\skins\Other.png", "not a PNG!");
+            Write(root, Parked + @"\skins\keep.png");
+            Write(root, Data + @"skins\keep.png", "keep local");
+            byte[] png = { 137, 80, 78, 71, 13, 10, 26, 10, 0 };
+            foreach (string name in new[] { "Pocket White", "keep" })
+                File.WriteAllBytes(Path.Combine(root, Parked, "skins", name + ".png"), png);
+            var plan = new Installer(root, true, null);
+            Check(plan.AppearanceCount == 2 && plan.ImportCount == 0, "Theme review");
+            plan.Install();
+            Check(File.ReadAllText(plan.At(Data + "preferences.bin")) == "0123456789" &&
+                File.ReadAllBytes(plan.At(Data + @"skins\Pocket White.png")).SequenceEqual(png) &&
+                File.ReadAllText(plan.At(Data + @"skins\keep.png")) == "keep local" &&
+                !File.Exists(plan.At(Data + @"skins\Other.png")), "Theme import");
+            Check(new Installer(root, true, null).AppearanceCount == 0, "No duplicate themes");
+        }
+
+        static void ChangedLibrary()
+        {
+            string root = Fixture("library-changed");
+            string game = Digamma + @"\roms\sample.gba";
+            Write(root, game, "reviewed");
+            var plan = new Installer(root, true, null);
+            Check(!plan.ParkPlayer && plan.ImportCount == 1, "Library without a desktop player");
+            Write(root, game, "modified");
+            string before = Snapshot(root);
+            Reject(plan.Install, "changed");
+            Check(before == Snapshot(root), "Stale source modified the installation");
+            plan = new Installer(root, true, null);
+            Write(root, Data + @"roms\GBA\sample.gba", "arrived");
+            before = Snapshot(root);
+            Reject(plan.Install, "changed");
+            Check(before == Snapshot(root), "Destination changed after review was overwritten");
         }
 
         static void RejectUnsafe()
@@ -492,6 +586,9 @@ namespace GameDeviceSetup
                     Run("clean VODKA and repeat", () => Clean(true));
                     Run("clean LMB and repeat", () => Clean(false));
                     Run("upgrade backups, Digamma and user data", Update);
+                    Run("desktop preferences and skin import", Appearance);
+                    Run("shared library import, duplicates, conflicts and repeat", ImportLibrary);
+                    Run("library changes between review and setup", ChangedLibrary);
                     Run("unsafe paths and incompatible installs", RejectUnsafe);
                     Run("changed plan", ChangedPlan);
                     Run("locked ASI restores files and legacy folders", () => LockedPlugin(null, null));

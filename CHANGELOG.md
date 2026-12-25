@@ -1,5 +1,11 @@
 # Changelog
 
+## Windows 0.5.1-r14 (combined local fork)
+
+- Game Boy Color and Digamma now register as separate iFruit apps in GameDevice.asi. The two views take turns on one emulator worker.
+- Both apps share ROMs, battery saves, cartridge clocks and Quick Resume. Digamma offers three additional manual slots and previews.
+- Setup preserves the desktop player and copies missing ROMs, skin files and preferences without replacing shared progress. The earlier desktop cores and save formats stay separate.
+
 ## Windows 0.5.1-r13.2 (local build)
 
 - Fixed **Put away** reopening the Game Boy from the same button press. The phone returns to its home screen and discards repeat launches from the closing tile until the button is released.

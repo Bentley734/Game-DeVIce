@@ -1,18 +1,18 @@
-# Game DeVIce for Windows
+# Game DeVIce + Digamma for Windows
 
 Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
 
-**[Download the r11.1 Windows installer](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r11.1/Game-DeVIce-0.5.1-r11.1-Setup.exe)** · [Manual ZIP, source and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) · [Windows guide](WINDOWS.md)
+**Local r14 fork for iFruit** · [Installation, controls and saves](WINDOWS.md)
 
-![Game DeVIce installer with VODKA and LMB launcher selection](docs/windows-setup.png)
+One plugin installs **Game Boy Color** for the in-hand 3D model and **Digamma** for [Bentley734’s original phone player](https://github.com/Bentley734/Digamma-PC). Use either app to play the same cartridge. Put the handheld away or leave Digamma before opening the other. In Digamma choose **Quick Resume** to pick up the shared checkpoint.
 
 1. Close the game. Run the installer and choose VODKA or LMB. Setup checks for VISE and uses the launcher’s saved game folder to prepare the [full 3D model](WINDOWS.md#full-3d-model) automatically. It reuses a verified model if one is already installed.
 2. Review the changes and install. If setup cannot find the game, use **Game folder…** or **Screen file…**, or continue with **Standard display**. You can add the full model later.
-3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** on the phone. Press **Ctrl+Shift+G** for the HUD.
+3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** or **Digamma** on iFruit. For another page, press and release Down on the bottom row. Press **Ctrl+Shift+G** for the HUD.
 
-**Local r13.2 build** adds [Urpo’s Game Boy Advance SP Slate](https://sketchfab.com/3d-models/game-boy-advance-sp-slate-d645f514b3e64e0ead8253e8b58b31c4) as **GBA Unhinged**. Open **Settings → Model** to switch between the Slate and the Game Boy Color in the full 3D view. The Slate uses the original graphite finish and a 3:2 LCD. See [NOTICE.txt](NOTICE.txt) for attribution and changes.
+The handheld includes [Urpo’s Game Boy Advance SP Slate](https://sketchfab.com/3d-models/game-boy-advance-sp-slate-d645f514b3e64e0ead8253e8b58b31c4) as **GBA Unhinged**. Open **Settings → Model** to switch between the Slate and the Game Boy Color in the full 3D view. The Slate uses the original graphite finish and a 3:2 LCD. See [NOTICE.txt](NOTICE.txt) for attribution and changes.
 
-Tap **L3** during play to toggle [GTA sticks](WINDOWS.md#digamma-controls). Walk and look around while playing with the D-pad. **Hold height** adjusts the Game Boy from its original position up to eye level. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons. The r11.1 download above predates the new model and controller options.
+Tap **L3** during play to toggle [GTA sticks](WINDOWS.md#digamma-controls). Walk and look around while playing with the D-pad. **Hold height** adjusts the Game Boy from its original position up to eye level. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons.
 
 Hold **R1 / RB** for 3× fast-forward. **R2 / RT** keeps GTA zoom while GTA sticks is on and plays cartridge R or Genesis Z when it is off. Use View, Create, Share or a touchpad click for **Select**.
 

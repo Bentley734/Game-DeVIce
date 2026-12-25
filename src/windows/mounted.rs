@@ -1,4 +1,4 @@
-//! Use the display's live texture on the *whole* original Game DeVIce mesh.
+//! Use the display's live texture on the whole selected handheld mesh.
 //! The local screen stream supplies room, with the stock phone quad at rest.
 //! No pointer changes, phone colour overrides or duplicate button planes.
 use super::{
@@ -7,7 +7,10 @@ use super::{
 };
 use crate::{
     model,
-    windows::{atlas, world::KEYS},
+    windows::{
+        atlas, slate,
+        world::{KEYS, SLATE_ACTIVE, SLATE_REQUESTED},
+    },
 };
 use std::sync::atomic::Ordering;
 
@@ -21,6 +24,7 @@ pub(super) struct Model {
     lens: Bounds,
     pad: Pad,
     keys: u16,
+    slate: bool,
     // Both requests go through the same guarded geometry uploader as the
     // original handset. No writes are needed just to change shell colour.
     paused: bool,
@@ -88,15 +92,29 @@ fn verify(raw: &[u8], indices: &[u8]) -> bool {
     true
 }
 
-fn build(pad: Pad, keys: u16) -> body::Mesh {
+fn build(pad: Pad, keys: u16, slate: bool) -> body::Mesh {
+    if slate {
+        return slate::mesh(pad, keys);
+    }
     let mut mesh = body::build(0, pad);
     model::pose(&mut mesh, pad, keys, |_, _| {});
     mesh
 }
 
-fn vertices(raw: &[u8], mesh: &body::Mesh, [lo, hi]: Bounds) -> Result<Vec<u8>, String> {
+fn vertices(
+    raw: &[u8],
+    mesh: &body::Mesh,
+    [lo, hi]: Bounds,
+    slate: bool,
+) -> Result<Vec<u8>, String> {
     if mesh.v.len() > VERTICES || mesh.v.is_empty() {
         return Err("Game Boy vertex budget exceeded".into());
+    }
+    if mesh.t.is_empty()
+        || mesh.t.len() > COUNTS.1
+        || mesh.t.iter().flatten().any(|&v| v as usize >= mesh.v.len())
+    {
+        return Err("invalid handheld triangles".into());
     }
     let mut out = raw.to_vec();
     // Reuse the measured screen-to-hand transform. The whole contour is
@@ -134,7 +152,8 @@ fn vertices(raw: &[u8], mesh: &body::Mesh, [lo, hi]: Bounds) -> Result<Vec<u8>, 
         let [x, y, z] = v.n;
         let [a, b, c, d] = v.t;
         let frame = body::pack_frame([x, z, -y], [a, c, -b, d]);
-        let uv = body::pack_uv(atlas::uv(v.uv));
+        // Slate's UVs already address the 512 x 1024 live surface.
+        let uv = body::pack_uv(if slate { v.uv } else { atlas::uv(v.uv) });
         out[n + i * 4..][..4].copy_from_slice(&frame.to_le_bytes());
         out[u + i * 4..][..4].copy_from_slice(&uv.to_le_bytes());
     }
@@ -145,17 +164,19 @@ fn vertices(raw: &[u8], mesh: &body::Mesh, [lo, hi]: Bounds) -> Result<Vec<u8>, 
 impl Model {
     pub(super) fn update(&mut self, h: &Host, pad: Pad, patches: &mut [Patch]) {
         let keys = pressed(pad);
-        if self.paused || (pad == self.pad && keys == self.keys) {
+        let slate = SLATE_REQUESTED.load(Ordering::Acquire);
+        let topology_changed = self.slate != slate || self.pad != pad;
+        if self.paused || (!topology_changed && keys == self.keys) {
             return;
         }
         let [vb, ib, ..] = patches else {
             return;
         };
-        let mesh = build(pad, keys);
-        let Ok(next) = vertices(&vb.orig, &mesh, self.lens) else {
+        let mesh = build(pad, keys, slate);
+        let Ok(next) = vertices(&vb.orig, &mesh, self.lens, slate) else {
             return;
         };
-        let new_indices = if self.pad == pad {
+        let new_indices = if !topology_changed {
             None
         } else {
             let Some(data) = body::meshlets(&mesh, COUNTS, &ib.orig) else {
@@ -188,6 +209,18 @@ impl Model {
         vb.ours = next;
         self.pad = pad;
         self.keys = keys;
+        if self.slate != slate {
+            self.slate = slate;
+            SLATE_ACTIVE.store(slate, Ordering::Release);
+            h.log(
+                LogLevel::Info,
+                if slate {
+                    "model swap: GBA Unhinged (Slate) active"
+                } else {
+                    "model swap: Game Boy Color active"
+                },
+            );
+        }
     }
 }
 
@@ -214,8 +247,9 @@ impl Swap {
             return Err("unexpected GameDevice display profile".into());
         }
         let keys = pressed(pad);
-        let mesh = build(pad, keys);
-        let vb_data = vertices(&raw, &mesh, lens)?;
+        let slate = SLATE_REQUESTED.load(Ordering::Acquire);
+        let mesh = build(pad, keys, slate);
+        let vb_data = vertices(&raw, &mesh, lens, slate)?;
         let ib_data = body::meshlets(&mesh, COUNTS, &indices)
             .ok_or("Game Boy mesh exceeds display capacity")?;
         let mut vb = Patch::new(va, raw, vb_data);
@@ -247,10 +281,24 @@ impl Swap {
             lens,
             pad,
             keys,
+            slate,
             paused: false,
         });
         self.pad = pad;
-        h.log(LogLevel::Info,&format!("model swap: original 3D mesh {} vertices, {} triangles, {pad:?}, full colour atlas",mesh.v.len(),mesh.t.len()));
+        SLATE_ACTIVE.store(slate, Ordering::Release);
+        let label = if slate {
+            "GBA Unhinged (Slate)"
+        } else {
+            "original"
+        };
+        h.log(
+            LogLevel::Info,
+            &format!(
+                "model swap: {label} 3D mesh {} vertices, {} triangles, {pad:?}, full colour atlas",
+                mesh.v.len(),
+                mesh.t.len()
+            ),
+        );
         Ok(())
     }
 }

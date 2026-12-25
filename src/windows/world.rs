@@ -7,6 +7,10 @@ use std::sync::{LazyLock, Mutex};
 
 pub static LENS_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static FULL_MODEL: AtomicBool = AtomicBool::new(false);
+// The worker requests the model. Only the successfully uploaded mesh selects
+// the matching live texture, even if an upload is declined during a switch.
+pub static SLATE_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub static SLATE_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static SHELL_SHADE: AtomicU8 = AtomicU8::new(0);
 pub static KEYS: AtomicU16 = AtomicU16::new(0);
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -169,6 +173,7 @@ impl World {
     fn reset(&mut self) {
         LENS_ACTIVE.store(false, Release);
         FULL_MODEL.store(false, Release);
+        SLATE_ACTIVE.store(false, Release);
         SHELL_SHADE.store(0, Release);
         if let Some(h) = self.host.take() {
             self.camera.stop(&h);
@@ -288,7 +293,9 @@ impl World {
             h,
             Stage::Active,
             LogLevel::Info,
-            if full {
+            if full && SLATE_ACTIVE.load(Acquire) {
+                "full GBA Unhinged model active, Slate atlas and raised 3D controls"
+            } else if full {
                 "full Game Boy model active, original shell atlas and raised 3D controls"
             } else {
                 "stock display fallback, inset colour and tinted rim (check GameDevice screen stream)"

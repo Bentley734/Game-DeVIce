@@ -185,6 +185,12 @@ impl Zoom {
         let f = |v: f32| u64::from(v.to_bits());
         let (angle, far) = camera(self.now);
         let up = FRONT[2] + view(self.now).1;
+        #[cfg(windows)]
+        let up = if crate::windows::world::SLATE_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+            FRONT[2] + crate::windows::slate::camera_up(view(self.now).0, MARGIN)
+        } else {
+            up
+        };
         let exists = |id: u64| call::<1>(h, DOES_CAM_EXIST, &[id]).is_some_and(|r| r[0] & 0xff != 0);
         if !self.id.is_some_and(exists) {
             // Where it will hang: the title's cameras start from a place in the world.

@@ -15,6 +15,7 @@ ROOT_FILES = {
 EXTRA_FILES = {
     'crates/pengvin-mod/Cargo.toml', 'crates/pengvin-mod/include/pengvin_mod.h',
     'src/art/body.txt', 'src/art/body.bin', 'src/art/lens.bin',
+    'src/art/slate.mesh', 'src/art/slate.rgba',
     'src/art/normal.bin', 'src/art/rough.bin', 'src/pk/hash.in',
     'tests/demo.gbc', 'tests/gba-clock.s', 'docs/windows-setup.png', 'docs/windows-shells.png',
     'windows/sdk/LICENSE', 'windows/sdk/game_ui.hpp', 'windows/sdk/vise.h',
@@ -115,7 +116,7 @@ def source_paths():
 
 def main():
     paths = source_paths()
-    name = 'Game-DeVIce-0.5.1-r12.1-VODKA-LMB'
+    name = 'Game-DeVIce-0.5.1-r13.2-VODKA-LMB'
     binary = Path('target/GameDevice.asi')
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     dest = Path('dist')

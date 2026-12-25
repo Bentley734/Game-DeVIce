@@ -94,6 +94,23 @@ struct Sdl {
     axis: unsafe extern "C" fn(Device, i32) -> i16,
 }
 impl Sdl {
+    fn buttons(held: impl Fn(i32) -> bool) -> u16 {
+        // SDL3 Back (4) and the PlayStation touchpad click (20) both
+        // correspond to XInput View, matching the native Sony reader.
+        let mut buttons = if held(20) { 0x0020 } else { 0 };
+        for (i, mask) in [
+            0x1000, 0x2000, 0x4000, 0x8000, 32, 0, 16, 64, 128, 256, 512, 1, 2, 4, 8,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if held(i as i32) {
+                buttons |= mask;
+            }
+        }
+        buttons
+    }
+
     fn load() -> Option<Self> {
         let name: Vec<u16> = "SDL3.dll\0".encode_utf16().collect();
         unsafe {
@@ -143,17 +160,10 @@ impl Sdl {
                 if p.is_null() {
                     continue;
                 }
-                let mut s = State::default();
-                for (i, mask) in [
-                    0x1000, 0x2000, 0x4000, 0x8000, 32, 0, 16, 64, 128, 256, 512, 1, 2, 4, 8,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if (self.button)(p, i as i32) {
-                        s.buttons |= mask;
-                    }
-                }
+                let mut s = State {
+                    buttons: Self::buttons(|i| (self.button)(p, i)),
+                    ..State::default()
+                };
                 let a = |i| (self.axis)(p, i);
                 s.axes = [a(0), a(1).saturating_neg(), a(2), a(3).saturating_neg()];
                 s.lt = (a(4).max(0) >> 7) as u8;
@@ -240,6 +250,31 @@ impl Input {
             mouse: 0,
             vk: VKS.map(key),
         }
+    }
+}
+
+#[test]
+fn select_uses_view_share_and_touchpad_without_start() {
+    use crate::emu::{SELECT, System};
+    let view = State {
+        buttons: 0x0020,
+        ..State::default()
+    }
+    .pad();
+    assert_eq!(view.buttons, PAD_VIEW);
+    for button in [4, 20] {
+        assert_eq!(Sdl::buttons(|i| i == button), 0x0020);
+    }
+    for (action, extra) in [(16, 0), (0, 2)] {
+        let report = [0x31, 0, 128, 128, 128, 128, 0, 0, 0, 8, action, extra];
+        let pad = super::sony::decode(true, true, &report).unwrap();
+        assert_eq!(pad.buttons, view.buttons);
+        let raw = Raw {
+            pad,
+            mouse: 0,
+            vk: [false; VKS.len()],
+        };
+        assert_eq!(raw.bits(Some(System::Gba)), SELECT);
     }
 }
 

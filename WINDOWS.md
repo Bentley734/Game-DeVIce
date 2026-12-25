@@ -1,10 +1,10 @@
-# Game DeVIce 0.5.1-r12.1 for VODKA and LMB
+# Game DeVIce 0.5.1-r13.2 for VODKA and LMB
 
-Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. The r12.1 build adds optional [Digamma controls](#digamma-controls) and keeps the same VISE requirements. It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on VODKA and 0.9.9 on LMB.
+Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. The local r13.2 build adds the GBA Unhinged model and retains the optional [Digamma controls](#digamma-controls). It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on VODKA and 0.9.9 on LMB.
 
 ## Install and play
 
-Run **Game-DeVIce-0.5.1-r12.1-Setup.exe** from the r12.1 build. The [previous r11.1 release](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) predates these controller options. The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
+Run **Game-DeVIce-0.5.1-r13.2-Setup.exe** from the r13.2 build. The [previous r11.1 release](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r11.1) predates these controller options. The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
 
 1. Close the game and the standalone Digamma player. Run the EXE and select VODKA or LMB. For portable installations, browse to the directory containing the game launcher executable, `vise_core.dll` and `plugins`.
 2. Setup prepares the [full 3D model](#full-3d-model) by default. Choose **Standard display** to skip this step. If detection fails, you can review a standard installation or go back and use **Game folder…** or **Screen file…**.
@@ -15,7 +15,7 @@ Setup checks the embedded plugin digest, backs up replaced files under `mods\Gam
 
 ### Manual ZIP
 
-Close the game. Extract **Game-DeVIce-0.5.1-r12.1-VODKA-LMB.zip** into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale.
+Close the game. Extract **Game-DeVIce-0.5.1-r13.2-VODKA-LMB.zip** into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale.
 
 | Launcher | Installation root |
 | --- | --- |
@@ -24,7 +24,10 @@ Close the game. Extract **Game-DeVIce-0.5.1-r12.1-VODKA-LMB.zip** into the launc
 
 ### Full 3D model
 
-The **Shell** row in Settings offers 21 finishes. **Black** follows Chocolate, one step left from Atomic Purple. Charcoal remains a separate finish. Existing profiles retain their colour names. The palette uses deeper colours and less white sheen on the plastic.
+Open **Game Boy Color** on the phone. While playing, press **R3** for the handheld menu. From there or from the cartridge list, press **Triangle / Y** or **F2**, move down once to **Model** and use left or right to switch live. The selection applies to all cartridges and persists in `settings.ini`. A fresh install starts on **Game Boy Color**.
+
+- **GBA Unhinged** uses [Urpo's Game Boy Advance SP Slate](https://sketchfab.com/3d-models/game-boy-advance-sp-slate-d645f514b3e64e0ead8253e8b58b31c4) in graphite with a 3:2 screen. GBA cartridges fill the display. Other systems retain their own proportions. This option changes the full in-hand model only. The HUD and standard display retain the Color layout.
+- **Game Boy Color** restores your saved colours. Its **Shell** row offers 21 finishes. **Black** follows Chocolate, one step left from Atomic Purple. Charcoal remains a separate finish.
 
 The full model uses the phone display material for every surface. At night the mod dims the housing and printed details relative to the LCD, using the display gain as an estimate of exposure. The LCD and power LED stay lit. This approximation cannot measure shade or indoor lighting.
 
@@ -65,16 +68,22 @@ On a **DualSense or DualShock 4**, use the D-pad or left stick, **Cross** to cho
 | --- | --- | --- |
 | Choose or go back | A or B | X or Z |
 | Directions | D-pad or left stick | Arrows |
-| Start or Select | Menu or View | Enter or Backspace |
+| Start | Menu / Options | Enter |
+| Select | View / Back, Create / Share or touchpad click | Backspace or Right Shift |
 | Handheld menu during play | Right stick click | M or Esc |
 | Settings from menu or library | Y | F2 |
 | Toggle GTA sticks during play | Left stick click (L3) | F2, then GTA sticks |
 | Cycle zoom | L3 in menus or a pause-menu session | G |
 | Smooth zoom | Right stick | Page Up or Page Down |
-| Fast forward at 3× | Hold RT | Hold Tab |
-| Put away | Hold LT + RT | Ctrl+Shift+G |
+| Fast forward at 3× | Hold R1 / RB | Hold Tab |
+| GTA zoom with GTA sticks on | R2 / RT | |
+| Put away | R3 → Put away, or hold LT + RT | Esc → Put away, or Ctrl+Shift+G |
 
-GBA shoulders use LB and RB or A and S. On SNES, A/B/X/Y/L/R use B/A/Y/X/LB/RB on the controller and X/Z/S/A/D/C on the keyboard. Genesis A/B/C/X/Y/Z use X/A/B/LB/Y/RB or Z/X/C/A/S/D.
+When you launch from the phone, **Put away** returns to the phone's home screen. Release the confirm button before choosing the tile again. A held button or a queued repeat from that tile no longer starts a new session.
+
+While the handheld is open, Select goes to the cartridge and GTA's map stays closed. With **GTA sticks** on, R2 / RT stays with GTA for zoom. Switch GTA sticks off with L3 to use R2 / RT as cartridge R or Genesis Z. The keyboard mappings work in both modes.
+
+GBA shoulders use LB and RT or A and S. On SNES, A/B/X/Y/L/R use B/A/Y/X/LB/RT on the controller and X/Z/S/A/D/C on the keyboard. Genesis A/B/C/X/Y/Z use X/A/B/LB/Y/RT or Z/X/C/A/S/D.
 
 ## Digamma controls
 
@@ -94,9 +103,9 @@ In `mods\GameDevice\settings.ini`, `gta_sticks` and `left_ab` use `1` for On and
 
 Use up and down to pick a setting, then left and right to change it. The first row selects **All systems** or a console. An asterisk marks a per-console override.
 
-**Shell colour** changes live. Settings opens on the running console if it has its own colour. Otherwise it opens on **All systems**. To make a console follow the shared colour again, highlight its **\*Shell** row and press **Square** on PlayStation, **X** on Xbox or **F** on the keyboard. This leaves the other settings alone.
+**Filter** and **Light** change live on both models. **Shell** changes the Game Boy Color finish. Settings opens on the running console if it has a saved override for any of these three settings. Otherwise it opens on **All systems**.
 
-While Settings is open, the model previews the profile on the first row. When you leave Settings, the cartridge library uses the shared colour. A running game uses its console's own colour if one was saved. You can switch profiles to edit another system without loading a different game.
+The screen previews the profile selected on the first row. When you leave Settings, the library uses **All systems** and a running game uses its console's overrides. To make a console follow the shared filter, highlight **\*Filter** on that console's profile and press **Square** on PlayStation, **X** on Xbox or **F** on the keyboard. This resets just that row.
 
 For **Set RTC**, open settings from the cartridge list and confirm twice. Changing **Pokemon extras** takes effect on the next launch. With a supported Polished Crystal 3.2.3 cartridge and a save, open Bill's PC on the phone. Its Poké Center row opens healing and trades directly. The Windows port does not replace ATM menus.
 
@@ -110,15 +119,17 @@ To remove this release, close the game and disable `plugins\GameDevice.asi`. Mov
 
 - The player runs inside `plugins\GameDevice.asi`. It has no Digamma runtime dependency. If replacing a multi-app Digamma installation, rename just the `mods\Digamma` folder to `mods\Digamma-Desktop` with the game closed. Preserve the shared `mods\Digamma.dll` and `plugins\BentleyPhone.asi` for the other phone apps.
 - In-hand rendering is experimental. The phone tile never opens a second HUD. The plugin supports the six-part and eight-part handset layouts on game 1.0.2.1. It reshapes the matching phone mesh and restores it when you close the app. Other phones sharing that mesh may change while the handheld is open.
-- With the expanded display, the plugin hides the handset geometry and uses the original high-detail Game DeVIce model, including the D-pad, A/B buttons, Start and Select. The full model uses one live texture with the original shell art, controls and LCD. VISE's display shader and the 512 × 1024 texture budget can affect lighting and fine detail. Without the display override the older inset face and separately tinted rim remain available.
+- With the expanded display, the plugin hides the handset geometry and uses the chosen handheld model, including the D-pad, A/B buttons, Start and Select. The full model uses one live texture with the original shell art, controls and LCD. VISE's display shader and the 512 × 1024 texture budget can affect lighting and fine detail. Without the display override the older inset face and separately tinted rim remain available.
 - On split CPU and GPU buffers, the plugin uses a private renderer routine in the recognized VODKA 0.9.2 stock and Vicki builds and LMB 0.8.1 standard and znver5 builds. It checks the executable and routine hashes, live allocations, and model layout before writing. If validation fails, the handheld stays on the original phone screen. The grip and camera can still work. No launcher files need patching.
-- Search `vise.log` for `[GameDevice]`. The full model logs `full Game Boy model active`. A `stock display fallback` message means the new display mesh did not load. Check VISE stream overrides and the file name. A deferred swap message identifies a failed layout or upload check. Closing the app restores the handset and camera.
+- Search `vise.log` for `[GameDevice]`. Look for `full GBA Unhinged model active` or `full Game Boy model active`. A `stock display fallback` message means the new display mesh did not load. Check VISE stream overrides and the file name. A deferred swap message identifies a failed layout or upload check. Closing the app restores the handset and camera.
 - For an ordinary phone display without the model, grip or camera changes, close the game and set `model=0` in `mods\GameDevice\settings.ini` after first launch. The HUD also works independently of the prop. A frame-generation configuration can disable the pause overlay. The gameplay shortcut can use native HUD drawing in that case.
 - Close the handheld before changing mods. Restart the game after installing or disabling the plugin. Check `vise.log` for `[GameDevice]`, especially registration of Game Boy Color and any display errors. To revert, disable `GameDevice.asi` and restore the earlier folder name. All libraries and saves can stay in place.
 
 ## Source and verification
 
-Use the r12.1 checkout of the [Windows fork](https://github.com/Bentley734/Game-DeVIce) or its `Game-DeVIce-0.5.1-r12.1-VODKA-LMB-source.zip`. Both include the Rust player, bundled C cores, C++ VISE bridge, installer and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti under CC BY 4.0. This port uses the fork's reduced mesh and repainted textures and adds Windows rendering and input support.
+The local r13.2 source archive includes the Rust player, bundled C cores, C++ VISE bridge, installer, compiled art and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti and the Game Boy Advance SP Slate is by Urpo. Both are credited under CC BY 4.0.
+
+The build uses the included `src/art/slate.mesh` and `src/art/slate.rgba`. To rebuild those assets from the original Sketchfab ZIP, install NumPy and Pillow for Python 3.11 or later, then run `python src/art/slate.py path/to/game-boy-advance-sp-slate.zip`. The converter checks the archive version, simplifies the model and reserves a 420 × 280 live display. The plugin needs no separate model files at runtime.
 
 Build on Windows with Visual Studio C++ x64 build tools, Rust 1.98.1 for x86_64-pc-windows-msvc and LLVM-MinGW UCRT. Put Cargo on PATH, set `LLVM_MINGW` to the toolchain root, and fetch the locked dependencies once with `cargo +1.98.1 fetch --locked`. Run `windows\plugin.cmd test` from the source root. The output is `target\GameDevice.asi`. To include the six additional homebrew core checks, set `DG_CORE_TESTS` to the demo ROM directory generated by Digamma-PC's test build. The upstream Linux build instructions remain in README.md.
 

@@ -27,6 +27,8 @@ pub struct Glass {
     #[cfg(windows)]
     full_model: bool,
     #[cfg(windows)]
+    slate: bool,
+    #[cfg(windows)]
     daylight: Vec<u8>,
     #[cfg(windows)]
     shade: u8,
@@ -60,8 +62,23 @@ impl Glass {
     pub fn set_model(&mut self, full: bool) {
         if self.full_model != full {
             self.full_model = full;
+            self.set_slate(false);
             self.daylight.clear();
             self.buttons = None;
+            self.rgba.clear();
+            self.again();
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn set_slate(&mut self, active: bool) {
+        // Only change the material after the matching mesh is mounted.
+        let slate = self.full_model && active;
+        if self.slate != slate {
+            self.slate = slate;
+            self.lcd = Lcd::default();
+            self.lcd.wide = slate;
+            self.daylight.clear();
             self.rgba.clear();
             self.again();
         }
@@ -79,6 +96,9 @@ impl Glass {
     fn display(&self) -> (usize, usize, usize, usize) {
         #[cfg(windows)]
         if self.full_model {
+            if self.slate {
+                return crate::windows::slate::LCD;
+            }
             return crate::windows::atlas::lcd_rect();
         }
         lcd_rect()
@@ -112,10 +132,14 @@ impl Glass {
                     // Always shade a clean copy, including when the LCD is
                     // paused. Only a new shell needs another model bake.
                     if self.daylight.is_empty() {
-                        self.daylight = crate::windows::atlas::paint(self.shell);
+                        self.daylight = if self.slate {
+                            crate::windows::slate::paint()
+                        } else {
+                            crate::windows::atlas::paint(self.shell)
+                        };
                     }
                     self.rgba.clone_from(&self.daylight);
-                    crate::windows::atlas::shade(&mut self.rgba, self.shade);
+                    crate::windows::atlas::shade(&mut self.rgba, self.shade, self.slate);
                 } else {
                     self.rgba = crate::windows::plate::paint(self.shell);
                 }

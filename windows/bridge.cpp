@@ -20,6 +20,7 @@ void gd_shutdown();
 int gd_open(int mode);
 void gd_close();
 int gd_active();
+int gd_exit_held();
 int gd_sony_active();
 int gd_gta_sticks();
 uint64_t gd_frame(unsigned char* rgba, size_t capacity, uint64_t last);
@@ -55,6 +56,8 @@ struct Tile {
 };
 Tile tiles[] = {{"gd_handheld", "Game Boy Color", phone_mode}, {"gd_bills_pc", "Bill's PC", pc_mode}};
 Tile* owner;
+Tile* dismissed;
+bool owner_reselected;
 
 void log(const char* message, int code = 0) {
     if (!api->log) return;
@@ -214,18 +217,25 @@ Entity handset(Entity ped) {
 
 void capture(bool exiting) {
     // One-frame suppression only. Leave a short Back / accept tail on exit.
-    constexpr uint32_t menu[] = {0xDD833287,0x308588E6,0x22A3B800,0x156F7119,0xDC264018};
+    // View/touchpad is cartridge Select. INPUT_MAP and INPUT_SCRIPT_SELECT
+    // are independent of Pause. The player reads physical buttons directly.
+    constexpr uint32_t select_actions[] = {0xE31C6A41,0xC8722109};
+    constexpr uint32_t menu[] = {
+        0xDD833287,0x308588E6,0x22A3B800,0x156F7119,0xDC264018,
+        0x43DBF61F,0x37933367,0xC7B5340A // Accept in game menu, script and frontend.
+    };
     constexpr uint32_t pause[] = {0xD82E0BD2,0x4A903C11,0x7F8D09B8};
     constexpr uint32_t phone[] = {
         0x911CB09E,0x0DC15ADD,0x6319DB71,0x4403F97F,0xB1DA5574,0x05CA7C52,
         0xAD7FCC5B,0x1AF81D9E,0xA65EBAB4,0x65F9EC5B,0x82A9B758,0xDEB34313,
-        0x43DBF61F,0x37933367,0xC7B5340A,0xD596CFB0,0x771D6E13,0x7C0162C0,
+        0xD596CFB0,0x771D6E13,0x7C0162C0,
         0x4CF871D0,0xD2EE3B1E,0x82196002,0x3ABBE990,0xD25EFDCD,0xD2C28BB4,
         0xBE354011,0xCB4E1798,0x47CD0F3B,0xCEFD9220,0xFEFAB9B4
     };
     // INPUT_MOVE_LR, MOVE_UD, LOOK_LR, LOOK_UD. No vehicle or button actions.
     constexpr uint32_t sticks[] = {0x4D8FB4C1,0xFDA83190,0xA987235F,0xD2047988};
     constexpr uint32_t gameplay[] = {
+        0xDE794E3E, // INPUT_COVER shares R1 with fast-forward.
         0xD9D0E1C0,0x8FFC75D6,0xDB096B85,0x06052D11,0x07CE1E61,0xF84FA74F,
         0xE30CD707,0xB2F377E8,0x215BD5F2,0x72C288E6,0x9469BE68,0xAC4BD4F1,
         0xB73BCA77,0xF19BE385,0xF6BB7378,0x424BD2D2,0x0F39B3D4,0x972F8D1E,
@@ -235,6 +245,9 @@ void capture(bool exiting) {
     auto block = [](uint32_t group, const auto& actions) {
         for (auto action : actions) call(0xF863094301664992ULL, {group, action, 1});
     };
+    block(0, select_actions);
+    block(2, select_actions);
+    if (from_pause) return; // VISE owns the rest of the pause page.
     block(0, menu);
     block(2, menu);
     if (exiting) return;
@@ -471,19 +484,27 @@ int32_t VISE_CALL pause_command(void*, vise_handle_t, const vise_pause_command_v
     return 1;
 }
 
-void finish(uint64_t now) {
+void finish(uint64_t now, bool put_away = false) {
+    if (put_away && owner) {
+        // Suppress the closing press on this frame, before returning to home.
+        dismissed = owner;
+        capture(true);
+    }
     hud.hide();
     gd_world(api, 0, 0);
     screen.retire(now);
     if (owner) {
         ui.phone_overlay_set(ui.ctx, owner->id, 0, nullptr);
+        // A launch queued during ownership has its own VISE navigation hold.
+        if (owner_reselected) ui.phone_overlay_set(ui.ctx, owner->id, 0, nullptr);
+        owner_reselected = false;
         owner = nullptr;
     }
     gd_close();
     end_pause();
     log("closed", active_mode);
     active_mode = 0;
-    release_controls = now + 200;
+    release_controls = now_ms() + 200;
 }
 bool start(Tile* tile, uint64_t now) {
     if (active_mode || occupied()) return false;
@@ -523,17 +544,31 @@ void VISE_CALL tick(void*, double) {
         if (active_mode) { finish(now); return; }
         if (hud_id.id || ui.ctx) start(nullptr, now);
     }
+    if (dismissed && gd_exit_held()) release_controls = now + 200;
     for (auto& tile : tiles) if (tile.id) {
         uint32_t id = 0;
-        if (ui.phone_app_poll(ui.ctx, tile.id, &id) == VISE_OK && id == tile.id && owner != &tile) {
-            if (!focus || !start(&tile, now)) ui.phone_overlay_set(ui.ctx, id, 0, nullptr);
+        if (ui.phone_app_poll(ui.ctx, tile.id, &id) != VISE_OK) continue;
+        if (dismissed == &tile) {
+            // Poll consumes one launch. Drain repeats until the button is up
+            // and the queue is quiet, without blocking other phone apps.
+            if (id == tile.id) {
+                ui.phone_overlay_set(ui.ctx, id, 0, nullptr);
+                log("ignored repeat launch after put away", tile.mode);
+            } else if (now >= release_controls) {
+                dismissed = nullptr;
+            }
+            continue;
         }
+        if (id != tile.id) continue;
+        if (owner == &tile) owner_reselected = true;
+        else if (!focus || !start(&tile, now)) ui.phone_overlay_set(ui.ctx, id, 0, nullptr);
     }
     if (!active_mode) {
         if (focus && now < release_controls) capture(true);
         return;
     }
-    if (!focus || !gd_active() || occupied(owner ? owner->id : 0)) { finish(now); return; }
+    if (focus && !gd_active()) { finish(now, true); return; }
+    if (!focus || occupied(owner ? owner->id : 0)) { finish(now); return; }
     if (!reported_sony && gd_sony_active()) {
         reported_sony = true;
         log("PlayStation controller reporting over HID", active_mode);
@@ -550,8 +585,8 @@ void VISE_CALL tick(void*, double) {
             sticks_free = allow;
             log(allow ? "GTA sticks: walk and look" : "GTA sticks: handheld", active_mode);
         }
-        capture(false);
     }
+    capture(false);
     if (owner) {
         int32_t open = 0;
         if (ui.phone_is_open(ui.ctx, &open) != VISE_OK || !open ||
@@ -599,7 +634,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!vise_host_compatible(host) || !info || !host->register_tick ||
         !host->unregister_tick || !host->invoke_native) return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, VIEW("Game DeVIce"),
-             VIEW("0.5.1-r12.1"), VIEW("StrawberryEggRoll / Bentley734")};
+             VIEW("0.5.1-r13.2"), VIEW("StrawberryEggRoll / Bentley734")};
     static wchar_t path[32768];
     if (!data_path(path)) return VISE_ERR_INTERNAL;
     api = host;
@@ -625,7 +660,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         log("VISE overlay unavailable, using native HUD");
     }
     shortcut_was_down = shortcut_down();
-    log("initialized 0.5.1-r12.1", tile_count);
+    log("initialized 0.5.1-r13.2", tile_count);
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
@@ -652,6 +687,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     tick_id = hud_id = pause_id = {};
     active_mode = 0;
     owner = nullptr;
+    dismissed = nullptr;
+    owner_reselected = false;
     from_pause = false;
     pause_request = false;
     hud.last_callback = hud.last_draw = 0;

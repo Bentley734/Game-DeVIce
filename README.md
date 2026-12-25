@@ -10,9 +10,13 @@ Play your own cartridges on a handheld inside the game. This Windows port of [St
 2. Review the changes and install. If setup cannot find the game, use **Game folder…** or **Screen file…**, or continue with **Standard display**. You can add the full model later.
 3. Open the ROM folders from setup and add your own unzipped files. Launch the game and open **Game Boy Color** on the phone. Press **Ctrl+Shift+G** for the HUD.
 
-**New in the r12.1 source build** — Tap **L3** during play to toggle [GTA sticks](WINDOWS.md#digamma-controls). Walk and look around while playing with the D-pad. **Hold height** adjusts the Game Boy from its original position up to eye level. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons. The r11.1 download above predates these changes.
+**Local r13.2 build** adds [Urpo’s Game Boy Advance SP Slate](https://sketchfab.com/3d-models/game-boy-advance-sp-slate-d645f514b3e64e0ead8253e8b58b31c4) as **GBA Unhinged**. Open **Settings → Model** to switch between the Slate and the Game Boy Color in the full 3D view. The Slate uses the original graphite finish and a 3:2 LCD. See [NOTICE.txt](NOTICE.txt) for attribution and changes.
 
-The full model has raised controls, a working LCD and 21 finishes. Open Settings with **Triangle**, **Y** or **F2** in the library. Use left and right on **Shell** to change colours live.
+Tap **L3** during play to toggle [GTA sticks](WINDOWS.md#digamma-controls). Walk and look around while playing with the D-pad. **Hold height** adjusts the Game Boy from its original position up to eye level. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons. The r11.1 download above predates the new model and controller options.
+
+Hold **R1 / RB** for 3× fast-forward. **R2 / RT** keeps GTA zoom while GTA sticks is on and plays cartridge R or Genesis Z when it is off. Use View, Create, Share or a touchpad click for **Select**.
+
+The Game Boy Color has raised controls, a working LCD and 21 finishes. Open Settings with **Triangle**, **Y** or **F2** in the library or handheld menu. Change **Filter** for a live preview on either model. **Shell** changes the Game Boy Color finish. See [Windows settings](WINDOWS.md) for per-console overrides.
 
 ![All 21 shell finishes rendered offline, from Atomic Purple to Black](docs/windows-shells.png)
 

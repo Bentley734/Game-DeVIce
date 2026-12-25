@@ -425,7 +425,7 @@ impl Mesh {
 
 impl Mesh {
     /// The direction of the texture's u at each vertex, from the triangles around it.
-    fn tangents(&mut self) {
+    pub(crate) fn tangents(&mut self) {
         let mut sum = vec![([0f32; 3], [0f32; 3]); self.v.len()];
         for t in &self.t {
             let [a, b, c] = t.map(|i| self.v[i as usize]);

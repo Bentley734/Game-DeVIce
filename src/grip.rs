@@ -221,7 +221,65 @@ struct Hold {
     press: Vec<Q>,
     /// The thumb's three bones at rest and on each of the keys.
     thumb: Vec<[Q; 3]>,
+    #[cfg(windows)]
+    slate_thumb: Vec<[Q; 3]>,
     keys: &'static [u16],
+}
+
+#[cfg(windows)]
+impl Hold {
+    /// Re-aim each solved thumb at the corresponding Slate cap once, when the
+    /// rig is read. Keep the wrist, the other fingers and both thumb bends.
+    fn slate_poses(&self, left: bool, root: V, size: f32) -> Vec<[Q; 3]> {
+        use crate::{body, windows::slate};
+        let palm = matrix(whole(self.turn));
+        let direction = |[x, z]: [f32; 2]| {
+            // The solved wrist is always right-handed. Undo that mirror in
+            // shell X and hand-local Z before subtracting the actual joint.
+            let target = times([if left { -x } else { x }, -0.002, z], size.recip());
+            let offset = sub(target, self.at);
+            let mut local = palm.map(|axis| dot(axis, offset));
+            if left {
+                local[2] = -local[2];
+            }
+            unit(sub(local, root))
+        };
+        let pad = |dx: f32, dz: f32| {
+            // Press about two thirds of the way along each arm.
+            let tip = |[x, z]: [f32; 2], arm: f32| [x + dx * arm * 2.0 / 3.0, z + dz * arm * 2.0 / 3.0];
+            (tip(body::PAD, body::PAD_SIZE[0]), tip(slate::PAD, 0.00866))
+        };
+        let middle = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        let mut poses = self.thumb.clone();
+        for (pose, key) in poses.iter_mut().zip(std::iter::once(0).chain(self.keys.iter().copied())) {
+            let (old, new) = match key {
+                0 if left => pad(0.0, 0.0),
+                0 => (middle(body::A, body::B), middle(slate::A, slate::B)),
+                emu::UP => pad(0.0, 1.0),
+                emu::DOWN => pad(0.0, -1.0),
+                emu::LEFT => pad(-1.0, 0.0),
+                emu::RIGHT => pad(1.0, 0.0),
+                emu::A => {
+                    // A is the leftmost button on a six-button cartridge.
+                    let layout = if self.keys == RIGHT_KEYS[hold_for(Pad::Six)] { Pad::Six } else { Pad::Plain };
+                    let old = layout.rounds().iter().find(|b| b.key == key).map_or(body::A, |b| b.at);
+                    (old, slate::A)
+                }
+                emu::B => (body::B, slate::B),
+                emu::SELECT => (body::SELECT, slate::SELECT),
+                emu::START => (body::START, slate::START),
+                _ => continue,
+            };
+            let (a, b) = (direction(old), direction(new));
+            let [x, y, z] = cross(a, b);
+            let w = 1.0 + dot(a, b);
+            if w > 1e-6 {
+                let arc = whole([x, y, z, w]);
+                pose[0] = whole(product(arc, pose[0]));
+            }
+        }
+        poses
+    }
 }
 
 /// Place, turn and elbow (`Hold`), as they are now.
@@ -413,7 +471,7 @@ struct Reached {
 }
 
 impl Arm {
-    fn solved_holds(left: bool, fingers: &[Bone], thumb: &[Bone; 3], numbers: &[[&[f32]; 2]; HOLD_COUNT]) -> Vec<Hold> {
+    fn solved_holds(left: bool, fingers: &[Bone], thumb: &[Bone; 3], numbers: &[[&[f32]; 2]; HOLD_COUNT], _size: f32) -> Vec<Hold> {
         let own = |q: Q| if left { other_bone(q) } else { q };
         let bend = |a: f32| about([0.0, 0.0, -a]);
         let finger = |f: usize, a: &[f32]| [fingers[4 * f].turn, own(product(about([0.0, a[0], 0.0]), bend(a[1]))), own(bend(a[2])), own(bend(a[3]))];
@@ -421,15 +479,20 @@ impl Arm {
         let first = own(thumb[0].turn);
         let hold = |(hands, right): (&[&[f32]; 2], &'static [u16])| {
             let n = hands[usize::from(left)];
-            Hold {
+            let h = Hold {
                 at: [n[0], n[1], n[2]],
                 turn: [n[3], n[4], n[5], n[6]],
                 elbow: n[7],
                 fingers: (0..4).flat_map(|f| finger(f, &n[8 + 4 * f..])).collect(),
                 press: finger(0, &n[24..]).to_vec(),
                 thumb: n[HAND..].chunks_exact(5).map(|a| [own(product(first, about([a[0], a[1], a[2]]))), own(bend(a[3])), own(bend(a[4]))]).collect(),
+                #[cfg(windows)]
+                slate_thumb: Vec::new(),
                 keys: if left { LEFT_KEYS } else { right },
-            }
+            };
+            #[cfg(windows)]
+            let h = Hold { slate_thumb: h.slate_poses(left, thumb[0].place, _size), ..h };
+            h
         };
         numbers.iter().zip(RIGHT_KEYS).map(hold).collect()
     }
@@ -577,6 +640,8 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
     let input = GripInput {
         hold,
         keys,
+        #[cfg(windows)]
+        slate: crate::windows::world::SLATE_ACTIVE.load(Ordering::Acquire),
         quick: 1.0 - (-seconds / PRESS).exp(),
         carries: usize::from(LEFT.load(Ordering::Relaxed)),
     };
@@ -594,6 +659,8 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
 struct GripInput {
     hold: usize,
     keys: u16,
+    #[cfg(windows)]
+    slate: bool,
     quick: f32,
     carries: usize,
 }
@@ -604,9 +671,10 @@ fn pose_arms(
     bases: &[(M, V); 2],
     shoulders: [V; 2],
     mut at: (M, V),
-    GripInput { hold, keys, quick, carries }: GripInput,
+    input: GripInput,
     mut put: impl FnMut(usize, Q, Option<V>),
 ) {
+    let GripInput { hold, keys, quick, carries, .. } = input;
     let k = 1.0 / rig.size;
     let grasps = rig.arms.each_ref().map(|arm| arm.grasp(&live.holds));
     let centres = std::array::from_fn(|side| {
@@ -658,7 +726,10 @@ fn pose_arms(
                 };
                 *w += (goal - *w) * quick;
             }
-            *out = std::array::from_fn(|b| blend(h.thumb.iter().zip(*w).map(|(p, w)| (p[b], w))));
+            let poses = &h.thumb;
+            #[cfg(windows)]
+            let poses = if input.slate { &h.slate_thumb } else { poses };
+            *out = std::array::from_fn(|b| blend(poses.iter().zip(*w).map(|(p, w)| (p[b], w))));
         }
         for (b, bone) in arm.thumb.iter().enumerate() {
             let q = blend(thumb.iter().zip(live.holds).map(|(t, share)| (t[b], share)));
@@ -823,7 +894,7 @@ impl Rig {
                 }
             }
             let thumb = [part("finger00")?, part("finger01")?, part("finger02")?];
-            let holds = Arm::solved_holds(left, &fingers, &thumb, numbers);
+            let holds = Arm::solved_holds(left, &fingers, &thumb, numbers, size);
             Some(Arm {
                 left,
                 base: slot(up)?,
@@ -1085,6 +1156,7 @@ mod tests {
     // Give the synthetic skeleton independent slots. Use the same solved holds and
     // joint decoder as a live character, without reading game memory.
     fn walking_rig(profile: usize) -> Rig {
+        let size = [1.027, 0.942][profile];
         let bone = |slot, x| Bone { slot, turn: about([0.0; 3]), place: [x, 0.0, 0.0] };
         let arms = [false, true].map(|left| {
             let first = 23 * usize::from(left);
@@ -1095,11 +1167,11 @@ mod tests {
             a.hand.slot = first + 3;
             a.fingers = (0..16).map(|i| bone(first + 4 + i, if i % 4 == 0 { 0.06 } else { 0.02 })).collect();
             a.thumb = std::array::from_fn(|i| bone(first + 20 + i, 0.028));
-            a.holds = Arm::solved_holds(left, &a.fingers, &a.thumb, &HOLDS[profile].1);
+            a.holds = Arm::solved_holds(left, &a.fingers, &a.thumb, &HOLDS[profile].1, size);
             a
         });
         Rig {
-            skel: 0, count: 48, slots: 48, size: [1.027, 0.942][profile], head: 0,
+            skel: 0, count: 48, slots: 48, size, head: 0,
             arms, held: [bone(46, 0.0), bone(47, 0.0)],
         }
     }
@@ -1108,8 +1180,61 @@ mod tests {
         (mul(&parent, &matrix(bone.turn)), add(pos, turn(&parent, bone.place)))
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn slate_thumb_rays_land_on_the_new_caps_for_both_characters() {
+        use crate::{body, windows::slate};
+        for profile in 0..HOLDS.len() {
+            let rig = walking_rig(profile);
+            for a in &rig.arms {
+                let h = &a.holds[hold_for(Pad::Shoulders)];
+                let mut palm = (matrix(whole(h.turn)), h.at);
+                if a.left {
+                    palm = ([mirrored(palm.0[0]), mirrored(palm.0[1]), times(mirrored(palm.0[2]), -1.0)], mirrored(h.at));
+                }
+                let root = child(palm, a.thumb[0]).1;
+                let aim = |[x, z]: [f32; 2]| unit(sub(times([x, -0.002, z], 1.0 / rig.size), root));
+                let check = |key, before, after| {
+                    let i = h.keys.iter().position(|k| *k == key).unwrap() + 1;
+                    let (old, new) = (h.thumb[i], h.slate_thumb[i]);
+                    assert_eq!(old[1..], new[1..]);
+                    // Express the original contact ray in the first joint's
+                    // frame, then turn it back into shell space using Slate.
+                    let ray = mul(&palm.0, &matrix(whole(old[0]))).map(|axis| dot(axis, aim(before)));
+                    let actual = turn(&mul(&palm.0, &matrix(new[0])), ray);
+                    assert!(near(actual, aim(after), 1e-5), "profile {profile}, key {key}");
+                };
+                if a.left {
+                    check(emu::SELECT, body::SELECT, slate::SELECT);
+                    for (key, axis, sign) in [(emu::UP, 1, 1.0), (emu::DOWN, 1, -1.0), (emu::LEFT, 0, -1.0), (emu::RIGHT, 0, 1.0)] {
+                        let (mut old, mut new) = (body::PAD, slate::PAD);
+                        old[axis] += sign * body::PAD_SIZE[0] * 2.0 / 3.0;
+                        new[axis] += sign * 0.00866 * 2.0 / 3.0;
+                        check(key, old, new);
+                    }
+                } else {
+                    check(emu::A, body::A, slate::A);
+                    check(emu::B, body::B, slate::B);
+                    check(emu::START, body::START, slate::START);
+                    assert_eq!(&h.thumb[4..], &h.slate_thumb[4..]); // no X/Y caps
+                }
+                assert_ne!(h.thumb[0][0], h.slate_thumb[0][0]);
+            }
+        }
+    }
+
     #[test]
     fn walking_keeps_thumbs_and_index_fingers_on_their_controls() {
+        check_walking_grip(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn walking_keeps_both_hands_on_the_slate_at_every_hold_height() {
+        check_walking_grip(true);
+    }
+
+    fn check_walking_grip(_slate: bool) {
         for profile in 0..HOLDS.len() {
             let rig = walking_rig(profile);
             for carries in 0..2 {
@@ -1118,6 +1243,7 @@ mod tests {
                 for (pad, keys, thumbs) in [
                     (Pad::Plain, emu::A | emu::UP, [1, 1]),
                     (Pad::Plain, emu::B | emu::DOWN, [2, 2]),
+                    (Pad::Shoulders, emu::START | emu::SELECT, [3, 5]),
                     (Pad::Shoulders, emu::A | emu::LEFT | emu::L2, [1, 3]),
                     (Pad::Four, emu::B | emu::RIGHT | emu::R2, [2, 4]),
                     (Pad::Shoulders, emu::L2 | emu::R2, [0, 0]),
@@ -1150,7 +1276,11 @@ mod tests {
                         // Raise through every setting and lower mid-stride, keeping the keys held.
                         let height = (frame / 96) % HEIGHTS.len();
                         let aim = live.aim(eyes, ahead, up, distance, height, 1.0 - (-1.0 / (60.0 * CHANGE)).exp());
-                        let input = GripInput { hold, keys, quick: 1.0 - (-1.0 / (60.0 * PRESS)).exp(), carries };
+                        let input = GripInput {
+                            hold, keys, quick: 1.0 - (-1.0 / (60.0 * PRESS)).exp(), carries,
+                            #[cfg(windows)]
+                            slate: _slate,
+                        };
                         let mut bones = [Bone::default(); 48];
                         pose_arms(&rig, &mut live, &bases, shoulders, aim, input, |slot, turn, place| {
                             bones[slot] = Bone { slot, turn, place: place.unwrap() };
@@ -1181,8 +1311,11 @@ mod tests {
                             }
                             let shoulder = if a.left { emu::L2 } else { emu::R2 };
                             let index = if pad.shoulders() && keys & shoulder != 0 { &h.press[..] } else { &h.fingers[..4] };
+                            let poses = &h.thumb;
+                            #[cfg(windows)]
+                            let poses = if _slate { &h.slate_thumb } else { poses };
                             for (finger, expected) in [
-                                (&a.thumb[..], &h.thumb[thumbs[side]][..]),
+                                (&a.thumb[..], &poses[thumbs[side]][..]),
                                 (&a.fingers[..4], index),
                             ] {
                                 let (m, pos) = finger.iter().map(|b| bones[b.slot]).fold(hands[side], child);
@@ -1202,7 +1335,11 @@ mod tests {
 
     #[test]
     fn halfway_between_two_holds_is_in_the_middle() {
-        let hold = |x: f32, turn: Q| Hold { at: [x, 0.0, 0.0], turn, elbow: x, fingers: Vec::new(), press: Vec::new(), thumb: Vec::new(), keys: &[] };
+        let hold = |x: f32, turn: Q| Hold {
+            at: [x, 0.0, 0.0], turn, elbow: x, fingers: Vec::new(), press: Vec::new(), thumb: Vec::new(), keys: &[],
+            #[cfg(windows)]
+            slate_thumb: Vec::new(),
+        };
         let q = |a: f32| about([0.0, 0.0, a]);
         // The same turn has two signs.
         let a = Arm { holds: vec![hold(1.0, q(0.2)), hold(5.0, q(1.0)), hold(3.0, q(0.6).map(|x| -x))], ..arm(false) };

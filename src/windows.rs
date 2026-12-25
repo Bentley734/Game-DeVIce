@@ -6,6 +6,7 @@ mod extras;
 mod input;
 pub(crate) mod plate;
 pub mod settings;
+pub(crate) mod slate;
 mod sony;
 pub mod world;
 
@@ -40,6 +41,9 @@ const PAUSE_HUD: u64 = 4;
 static SHELL_ID: AtomicU32 = AtomicU32::new(0);
 // A new session never receives a stale frame or a late close from a previous one.
 static SESSION: AtomicU64 = AtomicU64::new(0);
+// A menu confirmation can still be down after the phone screen is restored.
+// Only the session that just closed may keep its tile disarmed.
+static EXIT_CONFIRM: AtomicU64 = AtomicU64::new(0);
 struct Picture {
     session: u64,
     serial: u64,
@@ -77,6 +81,7 @@ unsafe extern "C" fn gd_init(data: *const u16) -> i32 {
         let count = if prefs.extras { 2 } else { 1 };
         EXTRAS.store(prefs.extras, Release);
         SHELL_ID.store(prefs.values.main(SHELL) as u32, Release);
+        world::SLATE_REQUESTED.store(prefs.slate, Release);
         world::SHELL.store(prefs.values.main(SHELL) as u32, Relaxed);
         world::ENABLED.store(prefs.world, Release);
         RUNNING.store(true, Release);
@@ -145,6 +150,15 @@ extern "C" fn gd_open(mode: i32) -> i32 {
 #[unsafe(no_mangle)]
 extern "C" fn gd_active() -> i32 {
     i32::from(RUNNING.load(Acquire) && SESSION.load(Acquire) & 255 != 0)
+}
+#[unsafe(no_mangle)]
+extern "C" fn gd_exit_held() -> i32 {
+    let closing = EXIT_CONFIRM.load(Acquire);
+    i32::from(closing != 0 && SESSION.load(Acquire) == (closing & !255) && RUNNING.load(Acquire))
+}
+
+fn confirm_held(raw: &keys::Raw) -> bool {
+    raw.bits(None) & (emu::A | emu::START) != 0
 }
 #[unsafe(no_mangle)]
 extern "C" fn gd_sony_active() -> i32 {
@@ -293,19 +307,21 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                 world::KEYS.store(keys, Relaxed);
                 world::ZOOM.store(zoom.to_bits(), Relaxed);
             }
-            if now < draw_at || !app.out {
+            if !app.out {
+                if matches!(mode, 1 | 3) && confirm_held(&raw) {
+                    EXIT_CONFIRM.store(session, Release);
+                }
+                break;
+            }
+            if now < draw_at {
                 continue;
             }
             draw_at = now + Duration::from_millis(15);
             if let Some(d) = desk.as_mut() {
                 d.draw(&mut out, (start.elapsed().as_millis() / 500) as usize);
             } else {
-                let v = &prefs.values;
-                let (shell, filter, bright) = (
-                    prefs.shell(&app),
-                    v.now(FILTER) as u32,
-                    v.now(BRIGHT) as f32,
-                );
+                let (shell, filter, bright) = prefs.display(&app);
+                world::SLATE_REQUESTED.store(prefs.slate, Release);
                 world::SHELL.store(shell, Relaxed);
                 // The bridge needs a first picture to bind the phone and start
                 // the world tick. Never seed the new lens with a second device.
@@ -314,6 +330,7 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                         || (first_frame && world::ENABLED.load(Acquire)));
                 let ready = if in_hand {
                     lens.set_model(world::FULL_MODEL.load(Acquire));
+                    lens.set_slate(world::SLATE_ACTIVE.load(Acquire));
                     lens.set_shade(world::SHELL_SHADE.load(Acquire));
                     lens.render(&app, shell, filter, bright, keys, &mut out)
                 } else {
@@ -348,6 +365,14 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
             grip::press(Pad::of(app.system), 0);
             app.close(m);
             let _ = std::fs::write(file, zoom.to_string());
+        }
+        // Keep the existing reader just long enough to see the release. The
+        // script thread is already free to restore the phone and camera.
+        if EXIT_CONFIRM.load(Acquire) == session {
+            while gd_exit_held() != 0 && input::focused() && confirm_held(&input.sample()) {
+                std::thread::park_timeout(Duration::from_millis(8));
+            }
+            EXIT_CONFIRM.store(0, Release);
         }
     }
 }
@@ -407,34 +432,39 @@ impl Controls {
         if aliases { tapped } else { pressed }
     }
 
-    // Apply aliases as core keys, after the console-specific face-button mapping.
-    // The core, model and fingertips all receive the same A/B bits.
-    fn bits(&self, raw: &keys::Raw, a: &App, prefs: &settings::Settings) -> u16 {
+    // Match the physical close chord before remapping either shoulder. The
+    // cartridge, model and fingertips must all see the same button presses.
+    fn mapped(&self, raw: &keys::Raw, a: &App, prefs: &settings::Settings) -> (u16, u32) {
         if !playing(a) {
-            return raw.bits(None);
+            return (raw.bits(None), 1);
         }
-        if !prefs.left_ab {
-            return raw.bits(a.layout());
-        }
+        let closing = raw.away(prefs.values.now(AWAY) as u32);
+        let speed = if !closing && raw.fast() { 3 } else { 1 };
         let mut sample = keys::Raw {
             pad: raw.pad,
             mouse: raw.mouse,
             vk: raw.vk,
         };
+        // R1 is reserved for speed. Route R2 through the existing R/Z layout
+        // only in handheld mode. GTA keeps the trigger during free look.
+        sample.pad.buttons &= !pad::PAD_RIGHT_SHOULDER;
+        if !closing && !gta_sticks(a, prefs) && raw.pad.right_trigger > keys::PULLED {
+            sample.pad.buttons |= pad::PAD_RIGHT_SHOULDER;
+        }
         let lb = sample.pad.buttons & pad::PAD_LEFT_SHOULDER != 0;
-        if !self.original_l {
+        if closing || (prefs.left_ab && !self.original_l) {
             sample.pad.buttons &= !pad::PAD_LEFT_SHOULDER;
         }
         let mut bits = sample.bits(a.layout());
-        if !raw.away(prefs.values.now(AWAY) as u32) {
+        if prefs.left_ab && !closing {
             if lb && !self.original_l {
                 bits |= emu::A;
             }
-            if raw.pad.left_trigger > 0.5 {
+            if raw.pad.left_trigger > keys::PULLED {
                 bits |= emu::B;
             }
         }
-        bits
+        (bits, speed)
     }
 
     fn desk(
@@ -518,7 +548,7 @@ impl Controls {
                 a.layout()
             }
         };
-        let mut bits = self.bits(raw, a, prefs);
+        let (mut bits, speed) = self.mapped(raw, a, prefs);
         // X aliases B on a Game Boy, but is Reset while editing settings.
         if a.settings.is_some() && down(pad::PAD_X) {
             bits &= !emu::B;
@@ -568,14 +598,14 @@ impl Controls {
         }
         if before != (a.screen, a.settings.is_some()) {
             self.l3_pending = false;
-            self.swallow = self.bits(raw, a, prefs);
+            self.swallow = self.mapped(raw, a, prefs).0;
             self.again = keys::Again::default();
             bits = 0;
         }
         self.prev = bits;
         if focused && playing(a) {
             emu::set_volume(prefs.values.now(VOLUME) as f32);
-            m.run(bits, if raw.fast() { 3 } else { 1 });
+            m.run(bits, speed);
         } else {
             m.pause();
         }
@@ -720,23 +750,23 @@ mod tests {
         for system in [Gb, Gba, Nes, Snes, Genesis] {
             a.system = Some(system);
             prefs.left_ab = false;
-            assert_eq!(c.bits(&lb, &a, &prefs), emu::L2);
-            assert_eq!(c.bits(&lt, &a, &prefs), 0);
+            assert_eq!(c.mapped(&lb, &a, &prefs).0, emu::L2);
+            assert_eq!(c.mapped(&lt, &a, &prefs).0, 0);
             prefs.left_ab = true;
             for free in [false, true] {
                 prefs.gta_sticks = free;
                 for (raw, want) in [(&lb, emu::A), (&lt, emu::B)] {
-                    let bits = c.bits(raw, &a, &prefs);
+                    let bits = c.mapped(raw, &a, &prefs).0;
                     assert_eq!(bits, want);
                     assert_eq!(keys::on_handheld(bits, a.layout()), want);
                 }
-                assert_eq!(c.bits(&sample(0.5, 0., 0), &a, &prefs), 0);
-                assert_eq!(c.bits(&sample(1., 1., 0), &a, &prefs), 0);
+                assert_eq!(c.mapped(&sample(0.5, 0., 0), &a, &prefs).0, 0);
+                assert_eq!(c.mapped(&sample(1., 1., 0), &a, &prefs).0, 0);
                 assert!(!c.left_click(true, true, false));
                 assert!(!c.left_click(true, true, true));
-                assert_eq!(c.bits(&lb, &a, &prefs), emu::L2);
+                assert_eq!(c.mapped(&lb, &a, &prefs).0, emu::L2);
                 assert!(!c.left_click(true, false, true));
-                assert_eq!(c.bits(&lb, &a, &prefs), emu::L2);
+                assert_eq!(c.mapped(&lb, &a, &prefs).0, emu::L2);
                 assert!(!c.left_click(true, false, false));
                 assert!(!c.left_click(true, true, true));
                 assert!(!c.left_click(true, true, false));
@@ -750,11 +780,59 @@ mod tests {
         let mut raw = sample(0., 0., 0);
         raw.pad = sony::decode(true, true, &report).unwrap();
         let raw = c.route_sticks(&raw, gta_sticks(&a, &prefs));
-        assert_eq!(c.bits(&raw, &a, &prefs), emu::RIGHT | emu::A | emu::B);
+        assert_eq!(c.mapped(&raw, &a, &prefs).0, emu::RIGHT | emu::A | emu::B);
         prefs.open(&mut a);
         assert!(!gta_sticks(&a, &prefs));
-        assert_eq!(c.bits(&lt, &a, &prefs), 0);
-        assert_eq!(c.bits(&lb, &a, &prefs) & (emu::A | emu::B), 0);
+        assert_eq!(c.mapped(&lt, &a, &prefs).0, 0);
+        assert_eq!(c.mapped(&lb, &a, &prefs).0 & (emu::A | emu::B), 0);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn r1_speeds_up_and_r2_belongs_to_gta_during_free_look() {
+        use crate::keys::tests::pad as sample;
+        use pad::{PAD_LEFT_SHOULDER as LB, PAD_RIGHT_SHOULDER as RB};
+        let data = emu::tests::folder("win-r1-speed");
+        let mut prefs = settings::Settings::read(&data);
+        let mut a = App::new(data.clone());
+        a.out = true;
+        a.screen = Screen::Playing;
+        let c = Controls::default();
+        let mut tab = sample(0., 0., 0);
+        tab.vk[keys::VKS.iter().position(|&vk| vk == b'\t').unwrap()] = true;
+        for (system, right) in [
+            (emu::System::Gba, emu::R2),
+            (emu::System::Snes, emu::R2),
+            (emu::System::Genesis, emu::L3),
+        ] {
+            a.system = Some(system);
+            for free in [false, true] {
+                prefs.gta_sticks = free;
+                for aliases in [false, true] {
+                    prefs.left_ab = aliases;
+                    prefs.values.set_main(AWAY, 0.);
+                    let r = if free { 0 } else { right };
+                    assert_eq!(
+                        c.mapped(&sample(0., 0., pad::PAD_VIEW), &a, &prefs),
+                        (emu::SELECT, 1)
+                    );
+                    assert_eq!(c.mapped(&tab, &a, &prefs), (0, 3));
+                    assert_eq!(c.mapped(&sample(0., 0., RB), &a, &prefs), (0, 3));
+                    assert_eq!(c.mapped(&sample(0., 1., 0), &a, &prefs), (r, 1));
+                    assert_eq!(c.mapped(&sample(0., 1., RB), &a, &prefs), (r, 3));
+                    assert_eq!(c.mapped(&sample(1., 1., 0), &a, &prefs), (0, 1));
+                    let left = if aliases { emu::A } else { emu::L2 };
+                    assert_eq!(c.mapped(&sample(0., 0., LB | RB), &a, &prefs), (left, 3));
+                    let b = if aliases { emu::B } else { 0 };
+                    assert_eq!(c.mapped(&sample(1., 0., RB), &a, &prefs), (b, 3));
+                    prefs.values.set_main(AWAY, 1.);
+                    assert_eq!(c.mapped(&sample(0., 0., LB | RB), &a, &prefs), (0, 1));
+                    assert_eq!(c.mapped(&sample(1., 1., 0), &a, &prefs), (b | r, 1));
+                }
+            }
+        }
+        a.screen = Screen::Menu;
+        assert_eq!(c.mapped(&sample(0., 1., RB), &a, &prefs).1, 1);
         fs::remove_dir_all(data).unwrap();
     }
 
@@ -807,6 +885,52 @@ mod tests {
     }
 
     #[test]
+    fn put_away_closes_on_confirm_or_trigger_hold_without_resuming() {
+        use crate::keys::tests::pad as sample;
+        let _one = emu::tests::alone();
+        let data = emu::tests::folder("win-put-away");
+        let mut a = App::new(data.clone());
+        let mut m = Machine::silent(data.clone());
+        let mut k = Keeper::new(data.clone());
+        let mut prefs = settings::Settings::read(&data);
+        prefs.left_ab = true;
+        let mut zoom = 0.5;
+        let neutral = sample(0., 0., 0);
+        let mut enter = sample(0., 0., 0);
+        enter.vk[keys::VKS.iter().position(|&k| k == 13).unwrap()] = true;
+        for key in [
+            sample(0., 0., pad::PAD_A),
+            sample(0., 0., pad::PAD_MENU),
+            enter,
+            sample(1., 1., 0),
+        ] {
+            let mut c = Controls::default();
+            a.out = true;
+            a.screen = Screen::Menu;
+            a.cursor = crate::app::MENU.len() - 1;
+            c.play(
+                &neutral, &mut a, &mut m, &mut prefs, &mut k, false, &mut zoom, 0.,
+            );
+            assert!(a.out && !confirm_held(&neutral));
+            if key.away(0) {
+                assert!(!confirm_held(&key));
+                c.play(
+                    &key, &mut a, &mut m, &mut prefs, &mut k, false, &mut zoom, 0.,
+                );
+                assert!(a.out);
+                c.close_since = Some(Instant::now() - Duration::from_millis(210));
+            } else {
+                assert!(confirm_held(&key));
+            }
+            c.play(
+                &key, &mut a, &mut m, &mut prefs, &mut k, false, &mut zoom, 0.,
+            );
+            assert!(!a.out && a.screen == Screen::Menu);
+        }
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn controller_can_configure_zoom_and_quit() {
         use crate::keys::tests::pad as sample;
         let data = emu::tests::folder("win-controls");
@@ -835,11 +959,97 @@ mod tests {
         assert_eq!(press(pad::PAD_A).0, true);
         assert!(press(pad::PAD_Y).1);
         press(pad::PAD_DPAD_DOWN);
+        press(pad::PAD_DPAD_DOWN);
         assert_eq!(press(pad::PAD_DPAD_RIGHT).2, 1.);
         assert_eq!(press(pad::PAD_X), (true, true, 0., 0.5));
         assert!(!press(pad::PAD_B).1);
         assert_eq!(press(pad::PAD_LEFT_THUMB).3, 0.75);
         assert!(!press(pad::PAD_B).0);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn gba_filter_changes_reach_both_lcd_textures_and_persist() {
+        use emu::{B, DOWN, LEFT, RIGHT, UP};
+        let _one = emu::tests::alone();
+        let data = emu::tests::folder("win-gba-filter");
+        let mut a = App::new(data.clone());
+        a.out = true;
+        a.screen = Screen::Menu;
+        a.console = Some(Console::Gba);
+        a.system = Some(emu::System::Gba);
+        fs::write(
+            data.join("settings.ini"),
+            "shell=Black\nfilter=Crisp\nbright=1.4\n",
+        )
+        .unwrap();
+        fs::write(
+            data.join("consoles"),
+            "Game Boy Advance: Display filter = Pixel grid\nGame Boy Advance: Volume = 0.75\n",
+        )
+        .unwrap();
+        let mut m = Machine::silent(data.clone());
+        let mut k = Keeper::new(data.clone());
+        let mut prefs = settings::Settings::read(&data);
+        prefs.values.console = a.console;
+        let mut turn = |a: &mut App, prefs: &mut settings::Settings, key| {
+            prefs.turn(a, &mut m, &mut k, key, key == 0);
+        };
+        prefs.open(&mut a);
+        assert_eq!(
+            a.settings.as_ref().unwrap().lines[0],
+            "Profile  Game Boy Advance"
+        );
+        for _ in 0..3 {
+            turn(&mut a, &mut prefs, DOWN);
+        }
+        assert_eq!(prefs.display(&a).1, 2);
+        let mut rgba = vec![0; BYTES];
+        let mut lens = glass::Glass::default();
+        lens.set_model(true);
+        for (is_slate, (x, y, w, h)) in [(false, atlas::lcd_rect()), (true, slate::LCD)] {
+            lens.set_slate(is_slate);
+            let mut strips = std::collections::HashSet::new();
+            for step in 0..crate::filter::NAMES.len() {
+                assert!(a.settings.as_ref().unwrap().lines[3].len() <= 25);
+                let (shell, filter, light) = prefs.display(&a);
+                assert_eq!(filter as usize, (step + 2) % crate::filter::NAMES.len());
+                assert!(lens.render(&a, shell, filter, light, 0, &mut rgba));
+                // Only compare the fixed title above the changing filter name.
+                let mut strip = Vec::new();
+                for row in y..y + h / 12 {
+                    strip.extend_from_slice(&rgba[(row * glass::W + x) * 4..][..w * 4]);
+                }
+                assert!(
+                    strips.insert(strip),
+                    "indistinguishable LCD filter {filter}, slate={is_slate}"
+                );
+                turn(&mut a, &mut prefs, RIGHT);
+            }
+        }
+        // Keep Classic green for GBA, then preview the shared Crisp profile.
+        for key in [RIGHT, RIGHT, UP, UP, UP, LEFT, LEFT, LEFT, DOWN, DOWN, DOWN] {
+            turn(&mut a, &mut prefs, key);
+        }
+        assert_eq!(prefs.display(&a).1, 0);
+        assert!(a.settings.as_ref().unwrap().footer.contains("OVERRIDE"));
+        turn(&mut a, &mut prefs, RIGHT);
+        assert_eq!(prefs.display(&a).1, 1);
+        turn(&mut a, &mut prefs, B);
+        assert_eq!(prefs.display(&a).1, 4);
+        prefs = settings::Settings::read(&data);
+        assert_eq!(prefs.display(&a).1, 4);
+        a.screen = Screen::Library;
+        assert_eq!(prefs.display(&a).1, 1);
+        a.screen = Screen::Menu;
+        prefs.open(&mut a);
+        for key in [DOWN, DOWN, DOWN, 0, B] {
+            turn(&mut a, &mut prefs, key);
+        }
+        let saved = settings::Settings::read(&data);
+        assert_eq!(saved.display(&a).1, 1);
+        assert_eq!(saved.values.own(Console::Gba, FILTER), None);
+        assert_eq!(saved.values.own(Console::Gba, VOLUME), Some(0.75));
         fs::remove_dir_all(data).unwrap();
     }
 
@@ -886,8 +1096,8 @@ mod tests {
                     0.,
                 );
             }
-            let shell = prefs.shell(a);
-            assert!(lens.render(a, shell, 0, 1., 0, &mut rgba));
+            let (shell, filter, light) = prefs.display(a);
+            assert!(lens.render(a, shell, filter, light, 0, &mut rgba));
             // The actual material's edge pixels must follow the menu live.
             assert_eq!(rgba[..3], crate::art::colour(shell));
             SETTINGS[SHELL].text(shell as f64)
@@ -898,12 +1108,14 @@ mod tests {
             "Profile  Game Boy Advance"
         );
         press(&mut a, &mut prefs, pad::PAD_DPAD_DOWN);
+        press(&mut a, &mut prefs, pad::PAD_DPAD_DOWN);
         assert_eq!(press(&mut a, &mut prefs, pad::PAD_DPAD_RIGHT), "Dandelion");
         assert_eq!(press(&mut a, &mut prefs, pad::PAD_DPAD_RIGHT), "Kiwi");
         assert_eq!(press(&mut a, &mut prefs, pad::PAD_B), "Kiwi");
         prefs = settings::Settings::read(&data);
         prefs.values.console = a.console;
         assert_eq!(press(&mut a, &mut prefs, pad::PAD_Y), "Kiwi");
+        press(&mut a, &mut prefs, pad::PAD_DPAD_DOWN);
         press(&mut a, &mut prefs, pad::PAD_DPAD_DOWN);
         assert_eq!(press(&mut a, &mut prefs, pad::PAD_X), "Royal Blue");
         assert_eq!(press(&mut a, &mut prefs, pad::PAD_B), "Royal Blue");
@@ -916,10 +1128,19 @@ mod tests {
             "Pixel grid"
         );
         assert_eq!(press(&mut a, &mut prefs, pad::PAD_Y), "Royal Blue");
+        // The remaining filter override keeps the GBA profile selected.
+        assert_eq!(
+            a.settings.as_ref().unwrap().lines[0],
+            "Profile  Game Boy Advance"
+        );
+        for _ in 0..3 {
+            press(&mut a, &mut prefs, pad::PAD_DPAD_LEFT);
+        }
         assert_eq!(
             a.settings.as_ref().unwrap().lines[0],
             "Profile  All systems"
         );
+        press(&mut a, &mut prefs, pad::PAD_DPAD_DOWN);
         press(&mut a, &mut prefs, pad::PAD_DPAD_DOWN);
         for step in 1..=crate::art::SHELLS.len() {
             let name = press(&mut a, &mut prefs, pad::PAD_DPAD_RIGHT);

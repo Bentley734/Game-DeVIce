@@ -111,7 +111,7 @@ pub(crate) fn shade_for_gain(gain: f32) -> u8 {
 
 /// Shade the original surface in linear light, including its UV gutters.
 /// The LCD is composited afterwards. Keep the power LED illuminated.
-pub(crate) fn shade(pixels: &mut [u8], steps: u8) {
+pub(crate) fn shade(pixels: &mut [u8], steps: u8, slate: bool) {
     if steps == 0 {
         return;
     }
@@ -131,11 +131,19 @@ pub(crate) fn shade(pixels: &mut [u8], steps: u8) {
         };
         (encoded * 255.).round() as u8
     });
-    let (x, y, w, h) = rect([0.001, 0.0174, 0.002, 0.002]);
+    let (x, y, w, h) = if slate {
+        (427, 955, 11, 42) // Slate's green power LED in the second material
+    } else {
+        rect([0.001, 0.0174, 0.002, 0.002])
+    };
     for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
         if (y..y + h).contains(&(i / W))
             && (x..x + w).contains(&(i % W))
-            && p[0] > p[1].saturating_mul(2)
+            && if slate {
+                p[1] > p[2].saturating_mul(2)
+            } else {
+                p[0] > p[1].saturating_mul(2)
+            }
         {
             continue;
         }
@@ -277,7 +285,7 @@ mod tests {
         let (x, y, ..) = rect([0.002, 0.0184, 0., 0.]);
         let i = (y * W + x) * 4;
         let lamp = pixels[i..i + 4].to_vec();
-        shade(&mut pixels, shade_for_gain(28.));
+        shade(&mut pixels, shade_for_gain(28.), false);
         assert_eq!(pixels[i..i + 4], lamp);
         assert!(pixels[i] > 240);
     }

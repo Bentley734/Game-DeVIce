@@ -23,12 +23,20 @@ pub struct Lcd {
     pub dots: [f32; 2],
     #[cfg(windows)]
     settings_revision: Option<u64>,
+    #[cfg(windows)]
+    pub(crate) wide: bool,
     drawn: Option<(Screen, usize, u64, usize, bool)>,
 }
 
 impl Default for Lcd {
     fn default() -> Self {
-        Self { #[cfg(windows)] settings_revision: None, rgba: Vec::new(), dots: [DOTS_W as f32, DOTS_H as f32], drawn: None }
+        Self {
+            #[cfg(windows)]
+            settings_revision: None,
+            #[cfg(windows)]
+            wide: false,
+            rgba: Vec::new(), dots: [DOTS_W as f32, DOTS_H as f32], drawn: None,
+        }
     }
 }
 
@@ -87,16 +95,18 @@ impl Lcd {
         }
         #[cfg(windows)]
         if let Some(panel) = &app.settings {
+            // The panel replaces the game with a 160 x 144 LCD, even on a wide cartridge.
+            self.dots = [DOTS_W as f32, DOTS_H as f32];
             self.fill(0, 0, DOTS_W, DOTS_H, BACK);
-            self.centred(5, &panel.title, HOT);
-            self.fill(6, 15, 148, 1, TEXT);
-            // Twelve 7-dot labels fit between the title rule and the footer.
+            self.centred(3, &panel.title, HOT);
+            self.fill(6, 12, 148, 1, TEXT);
+            // Keep all 13 seven-dot labels visible with two dots between rows.
             for (i, row) in panel.lines.iter().enumerate() {
-                let y = 20 + i as i32 * 9;
+                let y = 16 + i as i32 * 9;
                 if i == panel.row { self.fill(2, y - 1, DOTS_W - 4, 9, [52, 70, 56]); }
                 self.text(5, y, &clip(row, 25), if i == panel.row { HOT } else { TEXT });
             }
-            self.centred(132, &clip(&panel.footer, 26), HOT);
+            self.centred(134, &clip(&panel.footer, 26), HOT);
         } else if app.screen != Screen::Playing {
             self.centred(133, "Y / F2  SETTINGS", TEXT);
         }
@@ -113,10 +123,18 @@ impl Lcd {
         if fw == 0 || fh == 0 || f.rgba.len() < fw * fh * 4 {
             return;
         }
-        let fit = (WIDTH as f32 / fw as f32).min(HEIGHT as f32 / fh as f32);
-        let (w, h) = ((fw as f32 * fit) as usize, (fh as f32 * fit) as usize);
+        // The intermediate picture is 10:9. Compensate for its physical width
+        // on the 3:2 Slate LCD so a GBA frame fills it and GB pixels stay square.
+        let stretch = 1.0;
+        #[cfg(windows)]
+        let stretch = if self.wide { 1.5 * HEIGHT as f32 / WIDTH as f32 } else { stretch };
+        let fit = (WIDTH as f32 / fw as f32).min(HEIGHT as f32 / (fh as f32 * stretch));
+        let size = |n: f32, limit: u32| {
+            (if stretch == 1.0 { n } else { n.round() }).min(limit as f32) as usize
+        };
+        let (w, h) = (size(fw as f32 * fit, WIDTH), size(fh as f32 * fit * stretch, HEIGHT));
         let (ox, oy) = ((WIDTH as usize - w) / 2, (HEIGHT as usize - h) / 2);
-        self.dots = [WIDTH as f32 / fit, HEIGHT as f32 / fit];
+        self.dots = [WIDTH as f32 / fit, HEIGHT as f32 / (fit * stretch)];
         for y in 0..h {
             let src = (y * fh / h) * fw * 4;
             let dst = ((oy + y) * WIDTH as usize + ox) * 4;
@@ -176,6 +194,55 @@ fn clip(s: &str, n: usize) -> String {
 mod tests {
     #[cfg(windows)]
     #[test]
+    fn wide_panel_fills_with_gba_and_centres_square_gb_pixels() {
+        use super::*;
+        let mut lcd = Lcd { wide: true, ..Lcd::default() };
+        lcd.rgba.resize((WIDTH * HEIGHT * 4) as usize, 0);
+        for (width, height, used) in [(240, 160, 640), (160, 144, 474)] {
+            lcd.rgba.fill(0);
+            lcd.picture(&emu::Frame {
+                rgba: vec![255; (width * height * 4) as usize], width, height, seq: 1,
+            });
+            let margin = (WIDTH as usize - used) / 2;
+            for row in lcd.rgba.chunks_exact(4 * WIDTH as usize) {
+                assert!(row[..4 * margin].iter().all(|&c| c == 0));
+                assert!(row[4 * margin..4 * (margin + used)].iter().all(|&c| c == 255));
+                assert!(row[4 * (margin + used)..].iter().all(|&c| c == 0));
+            }
+            assert!((lcd.dots[0] / lcd.dots[1] - 1.5).abs() < 1e-5);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn changing_the_model_redraws_the_selected_lcd_row() {
+        use super::*;
+        let data = emu::tests::folder("win-model-lcd");
+        let mut app = App::new(data.clone());
+        let mut prefs = crate::windows::settings::Settings::read(&data);
+        let mut machine = emu::Machine::silent(data.clone());
+        let mut keeper = crate::keeper::Keeper::new(data.clone());
+        prefs.open(&mut app);
+        prefs.turn(&mut app, &mut machine, &mut keeper, emu::DOWN, false);
+        let mut lcd = Lcd::default();
+        assert!(lcd.compose(&app));
+        let stride = WIDTH as usize * K as usize * 4;
+        let model = 25 * stride..32 * stride;
+        let before = lcd.rgba[model.clone()].to_vec();
+        prefs.turn(&mut app, &mut machine, &mut keeper, emu::RIGHT, false);
+        assert!(lcd.compose(&app));
+        assert!(!lcd.compose(&app));
+        let after = &lcd.rgba[model];
+        assert_ne!(before.as_slice(), after);
+        assert!(after.chunks_exact(4).any(|px| px[..3] == HOT));
+        let panel = app.settings.as_ref().unwrap();
+        assert!(panel.lines.iter().all(|row| row.len() <= 25));
+        assert!(panel.footer.len() <= 26);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn last_controller_row_and_footer_fit_separately() {
         use super::*;
         let data = crate::emu::tests::folder("win-settings-lcd");
@@ -191,9 +258,9 @@ mod tests {
             let stride = WIDTH as usize * K as usize * 4;
             lcd.rgba[start * stride..end * stride].chunks_exact(4)
         };
-        assert!(rows(119, 126).any(|px| px[..3] == HOT));
-        assert!(rows(128, 132).all(|px| px[..3] == BACK));
-        assert!(rows(132, 139).any(|px| px[..3] == HOT));
+        assert!(rows(124, 131).any(|px| px[..3] == HOT));
+        assert!(rows(132, 134).all(|px| px[..3] == BACK));
+        assert!(rows(134, 141).any(|px| px[..3] == HOT));
         std::fs::remove_dir_all(data).unwrap();
     }
 

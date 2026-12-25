@@ -21,6 +21,8 @@ bool defer_bind, reject_target, fail_sprite, silent_bind;
 uint64_t frame_number = 1;
 std::set<std::string> keys;
 bool gameplay_sticks;
+bool exit_held;
+int idle_releases;
 std::set<std::pair<uint64_t,uint64_t>> blocked;
 
 void step(uint64_t ms = 16) {
@@ -122,6 +124,7 @@ void fake_ui() {
             assert(home && (!overlay || overlay == token));
             overlay = token;
         } else if (token == overlay) overlay = 0;
+        else if (!overlay && token == 100) ++idle_releases;
         return VISE_OK;
     };
     ui.picture_rgba = [](void*, const char* name, uint32_t w, uint32_t h,
@@ -187,6 +190,7 @@ extern "C" int gd_open(int mode) {
 }
 extern "C" void gd_close() { running = 0; ++closed; }
 extern "C" int gd_active() { return running != 0; }
+extern "C" int gd_exit_held() { return exit_held; }
 extern "C" int gd_sony_active() { return running == 1; }
 extern "C" int gd_gta_sticks() { return gameplay_sticks; }
 extern "C" uint64_t gd_frame(unsigned char* rgba, size_t n, uint64_t last) {
@@ -233,6 +237,10 @@ int main() {
     assert(running == 1 && overlay == 100 && display == 44 && world_ticks == 3);
     assert(uploads == 1 && native_draws == 3 && pause_blocked == 12);
     const auto normal = blocked;
+    for (uint32_t group : {0u,2u}) {
+        assert(normal.count({group,0xE31C6A41u}));
+        assert(normal.count({group,0xC8722109u}));
+    }
     auto walking = normal;
     for (uint32_t action : {0x4D8FB4C1u,0xFDA83190u,0xA987235Fu,0xD2047988u})
         assert(walking.erase({0,action}) == 1);
@@ -242,13 +250,23 @@ int main() {
         gameplay_sticks = i < 10;
         step();
         assert(blocked == (gameplay_sticks ? walking : normal));
+        // Leave cellphone zoom and the RT input aliases available. Do not
+        // release attack, vehicle acceleration or R1 cover at the same time.
+        for (uint32_t action : {0x8F87BFD6u,0x53296B75u,0x8CC9CD42u,0x26E9CD17u,0x6FED71BCu})
+            assert(!blocked.count({0,action}) && !blocked.count({2,action}));
+        assert(blocked.count({0,0xDE794E3Eu}));
+        assert(blocked.count({0,0x07CE1E61u}) && blocked.count({0,0x5B9FD4E2u}));
         assert(world_ticks == 4 + i && overlay == 100 && display == 44);
     }
     assert(keys.size() == 4 && uploads == 12);
     test_shortcut = true; step();
     assert(!running && !overlay && display == 42 && !deallocated);
+    blocked.clear();
     step(); assert(!running); // Held key does not relaunch.
+    assert(blocked.count({0,0xE31C6A41u}));
+    blocked.clear();
     test_shortcut = false; step(501); assert(deallocated == 1 && released == 4);
+    assert(blocked.empty()); // View opens GTA's map again after the exit tail.
     const auto previous = world_ticks;
     gameplay_sticks = true;
     blocked.clear();
@@ -267,7 +285,9 @@ int main() {
     render(nullptr, &d); step(600); render(nullptr, &d);
     assert(canvas_draws == 2 && !hud_sprites && running == 1);
     dead = true; step(); assert(!running && !overlay);
+    blocked.clear();
     assert(pause_row.on_select(nullptr, pause_id)); step();
+    assert(blocked.count({0,0xE31C6A41u}) && blocked.count({2,0xE31C6A41u}));
     assert(pause_active && running == pause_hud && pause_row.on_command(nullptr, pause_id, nullptr));
     render(nullptr, &d); assert(canvas_draws == 3);
     running = 0; step(); assert(!pause_active && back_returns == 1);
@@ -326,8 +346,38 @@ int main() {
     // The engine can assign a new stock screen on quick reopen.
     defer_bind = false; display = 92;
     selected = 100; step(); step(); step(); assert(display == 44);
+    // Put away with Cross held. A queued launch during ownership and repeats
+    // after closing must all be consumed without re-binding the model.
+    idle_releases = 0;
+    blocked.clear();
+    selected = 100; running = 0; exit_held = true; step();
+    assert(!active_mode && !running && !overlay && display == 92 && idle_releases == 1);
+    for (uint32_t group : {0u,2u}) {
+        assert(blocked.count({group,0xDC264018u}));
+        assert(blocked.count({group,0xC7B5340Au}));
+    }
+    for (auto elapsed : {16, 300, 400}) {
+        selected = 100; blocked.clear(); step(elapsed);
+        assert(!selected && !running && !overlay && display == 92);
+        assert(blocked.count({0,0xC7B5340Au}));
+    }
+    assert(idle_releases == 4);
+    exit_held = false;
+    selected = 100; step(32);
+    assert(!selected && !running && !overlay && display == 92);
+    step(230);
+    selected = 100; step(); step(); step();
+    assert(running == 1 && overlay == 100 && display == 44);
+    // Closing with the trigger chord has no held Accept. Allow a deliberate
+    // new launch after the exit tail even if the old texture is retiring.
+    running = 0; step();
+    selected = 100; step();
+    assert(!running && !selected && !overlay && display == 92);
+    step(220);
+    selected = 100; step(); step(); step();
+    assert(running == 1 && overlay == 100 && display == 44);
     vise_plugin_shutdown(&host);
     assert(!running && display == 92 && !overlay && allocated == deallocated);
     assert(removed == 3 && shutdown_count == 2);
-    std::puts("PASS: VISE ABI, phone-only tiles, delayed binds, model ticks, failed uploads, HUD, pause, restore and shutdown.");
+    std::puts("PASS: VISE ABI, phone-only tiles, delayed binds, model ticks, failed uploads, HUD, pause, put away, re-open, restore and shutdown.");
 }

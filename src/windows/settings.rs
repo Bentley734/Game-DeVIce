@@ -10,8 +10,11 @@ use crate::{
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-// Profile selector, per-console settings, then the shared actions and options.
-const RTC_ROW: usize = COUNT + 1;
+// The model is shared. Only the settings starting at Shell have profile overrides.
+const MODEL_ROW: usize = 1;
+const SETTINGS_START: usize = MODEL_ROW + 1;
+const SHELL_ROW: usize = SETTINGS_START + SHELL;
+const RTC_ROW: usize = SETTINGS_START + COUNT;
 const EXTRAS_ROW: usize = RTC_ROW + 1;
 const GTA_STICKS_ROW: usize = EXTRAS_ROW + 1;
 const HEIGHT_ROW: usize = GTA_STICKS_ROW + 1;
@@ -29,6 +32,7 @@ pub struct Settings {
     pub values: Values,
     pub extras: bool,
     pub world: bool,
+    pub(super) slate: bool,
     pub gta_sticks: bool,
     pub(super) hold_height: usize,
     pub left_ab: bool,
@@ -45,6 +49,7 @@ impl Settings {
         let mut values = Values::read(data.join("consoles"));
         let mut extras = false;
         let mut world = true;
+        let mut slate = false;
         let mut gta_sticks = false;
         let mut hold_height = DEFAULT_HEIGHT;
         let mut left_ab = false;
@@ -54,6 +59,7 @@ impl Settings {
             match k {
                 "extras" => extras = v == "1",
                 "model" => world = v != "0",
+                "handheld" => slate = v.eq_ignore_ascii_case("Slate"),
                 "gta_sticks" => gta_sticks = v == "1",
                 "hold_height" => {
                     hold_height = HEIGHTS
@@ -75,6 +81,7 @@ impl Settings {
             values,
             extras,
             world,
+            slate,
             gta_sticks,
             hold_height,
             left_ab,
@@ -92,8 +99,9 @@ impl Settings {
     fn keep(&mut self) -> bool {
         let profiles_saved = self.values.keep();
         let mut text = format!(
-            "model={}\nextras={}\ngta_sticks={}\nhold_height={}\nleft_ab={}\n",
+            "model={}\nhandheld={}\nextras={}\ngta_sticks={}\nhold_height={}\nleft_ab={}\n",
             u8::from(self.world),
+            if self.slate { "Slate" } else { "Color" },
             u8::from(self.extras),
             u8::from(self.gta_sticks),
             HEIGHTS[self.hold_height].0,
@@ -118,22 +126,25 @@ impl Settings {
         self.scope.checked_sub(1).map(|i| Console::ALL[i])
     }
 
-    /// The library retains the last cartridge's physical button layout,
-    /// but no cartridge is running there. Its shell uses the shared default.
-    fn shell_override(&self, app: &App) -> Option<Console> {
-        app.console
-            .filter(|&c| app.screen != Screen::Library && self.values.own(c, SHELL).is_some())
+    // The library retains the last cartridge's button layout only.
+    fn active_console(app: &App) -> Option<Console> {
+        app.console.filter(|_| app.screen != Screen::Library)
     }
 
-    /// Preview the profile shown on the LCD. Once the panel closes, return
-    /// to the loaded cartridge's colour, including after Quick Resume.
-    pub fn shell(&self, app: &App) -> u32 {
+    /// Both renderers preview the selected profile, then follow the cartridge
+    /// again when Settings closes. Audio and controls stay with the running game.
+    pub fn display(&self, app: &App) -> (u32, u32, f32) {
         let profile = if app.settings.is_some() {
             self.system()
         } else {
-            self.shell_override(app)
+            Self::active_console(app)
         };
-        profile.map_or_else(|| self.values.main(SHELL), |c| self.values.of(c, SHELL)) as u32
+        let value = |i| profile.map_or_else(|| self.values.main(i), |c| self.values.of(c, i));
+        (
+            value(SHELL) as u32,
+            value(FILTER) as u32,
+            value(BRIGHT) as f32,
+        )
     }
 
     fn panel(&mut self, app: &mut App, footer: &str) {
@@ -142,10 +153,26 @@ impl Settings {
             "Profile  {}",
             system.map_or("All systems", Console::name)
         )];
+        lines.push(if self.slate {
+            "Model  GBA Unhinged".into()
+        } else {
+            "Model  Game Boy Color".into()
+        });
         for (i, s) in SETTINGS.iter().enumerate() {
+            if self.slate && i == SHELL {
+                lines.push("Shell  Slate".into());
+                continue;
+            }
             let own = system.and_then(|c| self.values.own(c, i));
             let label = ["Shell", "Filter", "Light", "Volume", "Zoom", "Close"][i];
             let v = s.text(own.unwrap_or_else(|| self.values.main(i)));
+            // Fit the starred row in 25 columns without renaming saved choices.
+            let v = match v.as_str() {
+                "Game Boy Color LCD" => "GBC LCD",
+                "Classic green (DMG)" => "DMG green",
+                "Light (teal glow)" => "Teal glow",
+                other => other,
+            };
             lines.push(format!(
                 "{}{label}  {v}",
                 if own.is_some() { "*" } else { "" }
@@ -164,22 +191,39 @@ impl Settings {
         debug_assert_eq!(lines.len(), PANEL_ROWS);
         let footer = if footer == "CANNOT SAVE SETTINGS" {
             footer
+        } else if self.row == MODEL_ROW {
+            use std::sync::atomic::Ordering::Acquire;
+            if !self.world
+                || (super::world::LENS_ACTIVE.load(Acquire)
+                    && !super::world::FULL_MODEL.load(Acquire))
+            {
+                "SLATE REQUIRES FULL 3D"
+            } else {
+                "LEFT/RIGHT  SWITCH MODEL"
+            }
         } else if self.row == GTA_STICKS_ROW {
             "L3 TOGGLE / D-PAD GAME"
         } else if self.row == HEIGHT_ROW {
             "WHEN GTA STICKS IS ON"
         } else if self.row == LEFT_AB_ROW {
             "L3 + L1 FOR ORIGINAL L"
-        } else if self.row != SHELL + 1 {
+        } else if !(SHELL_ROW..=SETTINGS_START + BRIGHT).contains(&self.row) {
             footer
-        } else if system.is_none() && self.shell_override(app).is_some() {
-            "PREVIEW  GAME HAS OVERRIDE"
-        } else if system.is_some() && (app.screen == Screen::Library || system != app.console) {
-            "PREVIEW  F/X USE DEFAULT"
-        } else if self.shell_override(app).is_some() {
-            "F/X  USE ALL SYSTEMS"
+        } else if self.slate && self.row == SHELL_ROW {
+            "SLATE HAS A FIXED FINISH"
         } else {
-            footer
+            let active = Self::active_console(app);
+            let overridden =
+                active.is_some_and(|c| self.values.own(c, self.row - SETTINGS_START).is_some());
+            if system.is_none() && overridden {
+                "PREVIEW  GAME HAS OVERRIDE"
+            } else if system.is_some() && system != active {
+                "PREVIEW  F/X USE DEFAULT"
+            } else if overridden {
+                "F/X  USE ALL SYSTEMS"
+            } else {
+                footer
+            }
         };
         self.revision += 1;
         app.settings = Some(Panel {
@@ -193,8 +237,14 @@ impl Settings {
     pub fn open(&mut self, app: &mut App) {
         app.notice = None;
         self.row = 0;
-        // The first visit must edit the same colour that is on the model.
-        self.scope = self.shell_override(app).map_or(0, |c| c as usize + 1);
+        // A saved filter can mask a shared edit even with no shell override.
+        self.scope = Self::active_console(app)
+            .filter(|&c| {
+                [SHELL, FILTER, BRIGHT]
+                    .iter()
+                    .any(|&i| self.values.own(c, i).is_some())
+            })
+            .map_or(0, |c| c as usize + 1);
         self.confirm = false;
         self.panel(app, "LEFT/RIGHT     B TO EXIT");
     }
@@ -220,6 +270,8 @@ impl Settings {
             let delta = if keys & LEFT != 0 { -1 } else { 1 };
             match self.row {
                 0 => self.scope = (self.scope as i32 + delta).rem_euclid(7) as usize,
+                MODEL_ROW => self.slate = !reset && !self.slate,
+                SHELL_ROW if self.slate => return,
                 RTC_ROW => {
                     if keys & (A | START) == 0 {
                         return;
@@ -255,7 +307,7 @@ impl Settings {
                 }
                 LEFT_AB_ROW => self.left_ab = !reset && !self.left_ab,
                 row => {
-                    let i = row - 1;
+                    let i = row - SETTINGS_START;
                     let s = &SETTINGS[i];
                     if let Some(c) = system {
                         self.values.set(
@@ -289,6 +341,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unhinged_is_a_saved_model_choice_and_preserves_color_profiles() {
+        let data = crate::emu::tests::folder("win-unhinged");
+        let file = data.join("settings.ini");
+        std::fs::write(&file, "model=0\nshell=Royal Blue\ngta_sticks=1\n").unwrap();
+        let mut app = App::new(data.clone());
+        let mut prefs = Settings::read(&data);
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        assert!(!prefs.slate && !prefs.world);
+        prefs.values.set(Console::Gba, SHELL, Some(3.));
+        prefs.open(&mut app);
+        let panel = app.settings.as_ref().unwrap();
+        assert_eq!(panel.lines[1], "Model  Game Boy Color");
+        assert_eq!(panel.lines[2], "Shell  Royal Blue");
+
+        // Choose the GBA profile, activate the model, then try to change its finish.
+        for key in [RIGHT, RIGHT, RIGHT, DOWN, RIGHT] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+        }
+        let panel = app.settings.as_ref().unwrap();
+        assert_eq!(prefs.system(), Some(Console::Gba));
+        assert_eq!(panel.lines[panel.row], "Model  GBA Unhinged");
+        assert!(panel.footer.contains("FULL 3D"));
+        for key in [DOWN, RIGHT] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+        }
+        prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
+        let panel = app.settings.as_ref().unwrap();
+        assert_eq!(panel.lines[panel.row], "Shell  Slate");
+        assert!(panel.footer.contains("FIXED FINISH"));
+        assert_eq!(prefs.values.own(Console::Gba, SHELL), Some(3.));
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("handheld=Slate\n")
+        );
+
+        let mut saved = Settings::read(&data);
+        assert!(saved.slate && saved.gta_sticks && !saved.world);
+        saved.open(&mut app);
+        assert_eq!(saved.system(), None);
+        assert_eq!(
+            app.settings.as_ref().unwrap().lines[1],
+            "Model  GBA Unhinged"
+        );
+        saved.turn(&mut app, &mut m, &mut keeper, DOWN, false);
+        saved.turn(&mut app, &mut m, &mut keeper, 0, true);
+        assert_eq!(app.settings.as_ref().unwrap().lines[2], "Shell  Royal Blue");
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("handheld=Color\n")
+        );
+        let restored = Settings::read(&data);
+        assert!(!restored.slate && !restored.world);
+        assert_eq!(restored.values.own(Console::Gba, SHELL), Some(3.));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn controller_options_are_global_independent_and_resettable() {
         let data = crate::emu::tests::folder("win-controller-options");
         std::fs::write(data.join("settings.ini"), "model=0\nextras=1\n").unwrap();
@@ -305,12 +417,12 @@ mod tests {
         }
         assert_eq!(prefs.system(), Some(Console::Gb));
         let panel = app.settings.as_ref().unwrap();
-        assert_eq!(panel.lines.len(), 12);
-        assert_eq!(panel.row, 11);
-        assert_eq!(panel.lines[8], "Pokemon extras  On");
-        assert_eq!(panel.lines[9], "GTA sticks  Off");
-        assert_eq!(panel.lines[10], "Hold height  High");
-        assert_eq!(panel.lines[11], "L1/L2 as A/B  On");
+        assert_eq!(panel.lines.len(), 13);
+        assert_eq!(panel.row, 12);
+        assert_eq!(panel.lines[9], "Pokemon extras  On");
+        assert_eq!(panel.lines[10], "GTA sticks  Off");
+        assert_eq!(panel.lines[11], "Hold height  High");
+        assert_eq!(panel.lines[12], "L1/L2 as A/B  On");
         assert!(panel.footer.contains("L3 + L1"));
         let saved = Settings::read(&data);
         assert!(saved.left_ab && !saved.gta_sticks);
@@ -321,7 +433,7 @@ mod tests {
         let saved = Settings::read(&data);
         assert!(saved.gta_sticks && saved.left_ab);
         assert!(saved.extras && !saved.world);
-        assert_eq!(app.settings.as_ref().unwrap().lines[9], "GTA sticks  On");
+        assert_eq!(app.settings.as_ref().unwrap().lines[10], "GTA sticks  On");
         assert!(app.settings.as_ref().unwrap().footer.contains("L3"));
 
         prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
@@ -409,20 +521,20 @@ mod tests {
         prefs.values.console = a.console;
         prefs.values.set_main(SHELL, 18.);
         prefs.values.set(Console::Gba, SHELL, Some(3.));
-        assert_eq!(prefs.shell(&a), 18);
+        assert_eq!(prefs.display(&a).0, 18);
         prefs.open(&mut a);
         assert_eq!(prefs.system(), None);
         for key in [RIGHT, RIGHT, RIGHT] {
             prefs.turn(&mut a, &mut m, &mut keeper, key, false);
         }
         assert_eq!(prefs.system(), Some(Console::Gba));
-        assert_eq!(prefs.shell(&a), 3);
+        assert_eq!(prefs.display(&a).0, 3);
         prefs.turn(&mut a, &mut m, &mut keeper, B, false);
-        assert_eq!(prefs.shell(&a), 18);
+        assert_eq!(prefs.display(&a).0, 18);
         a.screen = Screen::Playing;
-        assert_eq!(prefs.shell(&a), 3);
+        assert_eq!(prefs.display(&a).0, 3);
         a.console = Some(Console::Gbc);
-        assert_eq!(prefs.shell(&a), 18);
+        assert_eq!(prefs.display(&a).0, 18);
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -462,7 +574,7 @@ mod tests {
             lcd.compose(&app);
             std::fs::write(Path::new(&dir).join("settings.rgba"), lcd.rgba).unwrap();
         }
-        for k in [RIGHT, DOWN, RIGHT, B] {
+        for k in [RIGHT, DOWN, DOWN, RIGHT, B] {
             prefs.turn(&mut app, &mut m, &mut keeper, k, false);
         }
         assert!(app.settings.is_none());

@@ -135,6 +135,7 @@ fn shared_buffers_checks_each_lod_and_the_attached_screen() {
 
 #[test]
 fn camera_and_grip_tick_while_model_streams_and_retries_back_off() {
+    let _one = crate::emu::tests::alone();
     const PED: [u64; 2] = [3, 4];
     const HELD: [u64; 2] = [5, 6];
     #[derive(Default)]

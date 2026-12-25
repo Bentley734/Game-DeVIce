@@ -904,6 +904,7 @@ impl Swap {
     pub fn restore(&mut self, h: &Host) {
         #[cfg(windows)]
         if self.model.take().is_some() {
+            crate::windows::world::SLATE_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
             // Unhide the phone and restore its two screen triangles before
             // putting the original vertex stream back.
             self.patches.reverse();

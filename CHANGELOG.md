@@ -1,5 +1,15 @@
 # Changelog
 
+## Windows 0.5.1-r13.2 (local build)
+
+- Fixed **Put away** reopening the Game Boy from the same button press. The phone returns to its home screen and discards repeat launches from the closing tile until the button is released.
+
+## Windows 0.5.1-r13.1 (local build)
+
+- Filter and Light preview the selected profile on the Game Boy Color, GBA Unhinged and HUD. When a running console has a display override, Settings opens on that console.
+- Hold R1 / RB for 3× speed. R2 / RT stays with GTA for zoom in GTA sticks mode and acts as cartridge R or Genesis Z in handheld mode.
+- View, Create, Share and touchpad click send Select. The mod suppresses GTA's map shortcut while the handheld is open.
+
 ## Windows 0.5.1-r11.1
 
 - Setup now prepares the full 3D model by default. It reuses a verified display or finds your game folder through VODKA or LMB and builds the mesh locally. Game files stay untouched.

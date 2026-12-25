@@ -397,34 +397,71 @@ fn setup(supported: bool) -> (Host, Swap, Vec<u8>) {
     fixture(Fixture::phone(supported, false))
 }
 
-// Use the actual locally prepared display in both model layouts. No title
-// data is embedded in the source or needed for ordinary unit tests.
-fn expanded(alternate: bool) -> Option<Fixture> {
-    let path = std::env::var_os("DG_SCREEN_PROFILE")?;
-    let bytes = std::fs::read(path).unwrap();
-    assert_eq!(bytes.len(), 39344);
+// Without a locally prepared display, exercise the full model with an empty
+// test quad and the same ten groups as the loader's expanded screen.
+fn mock_display() -> (usize, Vec<u8>, Vec<u8>) {
+    const N: usize = 1024;
+    let mut vb = vertices(N, Shape::Screen);
+    vb.resize(0x80 + 28 * N, 0);
+    for (slot, multiple, kind, fill) in [
+        (2, 8, 0x21, 0x80080200),
+        (1, 12, 0x26, 0xffffffff),
+        (12, 16, 0x26, 0xffffffff),
+        (3, 20, 0x28, 0x20000000),
+        (4, 24, 0x28, 0x2000),
+    ] {
+        let start = 0x80 + multiple * N;
+        word(&mut vb, slot * 4, (start << 7) | kind);
+        for i in 0..N {
+            let pixel = if slot == 3 && i < 4 {
+                [0x20000000, 0x20002000, 0x2000, 0][i]
+            } else {
+                fill
+            };
+            word(&mut vb, start + 4 * i, pixel);
+        }
+    }
+    let groups: [_; 10] = std::array::from_fn(|i| (120 * i, 120 * i));
+    let mut ib = triangles(&groups, 1200, 1200, N);
+    let start = body::head(10);
+    word(&mut ib, start + 4, 0x182);
+    for i in 2..1200 {
+        word(&mut ib, start + 4 * i, (i / 120) << 21);
+    }
+    ib[start + 4 * 1200 + 8..].fill(0);
+    (10 | (1200 << 16) | (1200 << 40), ib, vb)
+}
+
+fn expanded(alternate: bool) -> Fixture {
+    let (counts, indices, vertices) = if let Some(path) = std::env::var_os("DG_SCREEN_PROFILE") {
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(bytes.len(), 39344);
+        let desc = 0x10 + 0xa50;
+        (
+            usize::from_le_bytes(bytes[desc + 8..][..8].try_into().unwrap()),
+            bytes[0x7ce0..][..0x1ccc].to_vec(),
+            bytes[0xbe0..][..0x7080].to_vec(),
+        )
+    } else {
+        mock_display()
+    };
     let mut d = Fixture::phone(true, alternate);
     let part = SCREEN + 0x80 + 0xe0;
     // Keep clear of the eight handset parts and the screen VB header.
     let ib = HEADERS - 0x100;
-    let desc = 0x10 + 0xa50;
     d.put(part, ib);
-    d.put(
-        part + 8,
-        usize::from_le_bytes(bytes[desc + 8..][..8].try_into().unwrap()),
-    );
-    d.buffer(ib, bytes[0x7ce0..][..0x1ccc].to_vec());
-    d.buffer(PANEL, bytes[0xbe0..][..0x7080].to_vec());
+    d.put(part + 8, counts);
+    d.buffer(ib, indices);
+    d.buffer(PANEL, vertices);
     d.gpu = d.cpu.clone();
-    Some(d)
+    d
 }
 
 #[test]
 fn lighting_tracks_only_successful_gain_changes_and_restores_the_phone() {
     use crate::windows::atlas::shade_for_gain;
-    let Some(mut d) = expanded(true) else {
-        return;
-    };
+    let _one = crate::emu::tests::alone();
+    let mut d = expanded(true);
     let gain = VALUES + 8 + 0x18;
     d.put(SCREEN + 0x80 + 0x48, VALUES);
     d.put(VALUES - 8, 0x004018035eebed48);
@@ -451,10 +488,9 @@ fn lighting_tracks_only_successful_gain_changes_and_restores_the_phone() {
 fn full_model_round_trip_and_raised_controls() {
     use super::KEYS;
     use std::sync::atomic::Ordering::Relaxed;
+    let _one = crate::emu::tests::alone();
     for alternate in [false, true] {
-        let Some(d) = expanded(alternate) else {
-            return;
-        };
+        let d = expanded(alternate);
         let (vb, n) = *d.buffers.last().unwrap();
         let ib = d.buffers[d.buffers.len() - 2];
         let cut = vb - START..vb - START + n;
@@ -525,11 +561,102 @@ fn full_model_round_trip_and_raised_controls() {
 }
 
 #[test]
+fn slate_switches_both_buffers_and_keeps_live_buttons_on_each_handset() {
+    use super::{KEYS, SLATE_ACTIVE, SLATE_REQUESTED};
+    use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    let _one = crate::emu::tests::alone();
+    let pad = Pad::Shoulders;
+    for alternate in [false, true] {
+        let d = expanded(alternate);
+        let (vb, n) = *d.buffers.last().unwrap();
+        let cut = vb - START..vb - START + n;
+        let (h, mut swap, original) = fixture(d);
+        KEYS.store(0, Relaxed);
+        SLATE_REQUESTED.store(false, Release);
+        swap.apply(&h, HANDLER, pad).unwrap();
+        let color = DEVICE.with_borrow(|d| d.gpu.clone());
+        assert!(!SLATE_ACTIVE.load(Acquire));
+        // Change just the model; the cartridge, keys and shell are unchanged.
+        SLATE_REQUESTED.store(true, Release);
+        swap.fit(&h, pad);
+        assert!(SLATE_ACTIVE.load(Acquire));
+        let mesh = crate::windows::slate::mesh(pad, 0);
+        let (idle, count) = DEVICE.with_borrow(|d| {
+            assert!(d.cpu == d.gpu && d.gpu != color);
+            let buffer = &d.gpu[cut.clone()];
+            let uv0 = (u32::from_le_bytes(buffer[12..16].try_into().unwrap()) >> 8) as usize * 2;
+            for (i, v) in mesh.v.iter().enumerate() {
+                assert_eq!(
+                    &buffer[uv0 + i * 4..][..4],
+                    &body::pack_uv(v.uv).to_le_bytes()
+                );
+            }
+            (d.gpu.clone(), d.uploads.len())
+        });
+        swap.fit(&h, pad);
+        DEVICE.with_borrow(|d| assert_eq!(d.uploads.len(), count));
+        KEYS.store(crate::emu::A | crate::emu::RIGHT, Relaxed);
+        swap.fit(&h, pad);
+        DEVICE.with_borrow(|d| {
+            assert!(d.cpu == d.gpu && d.gpu[cut.clone()] != idle[cut.clone()]);
+            assert_eq!(d.uploads.len(), count + 1);
+        });
+        KEYS.store(0, Relaxed);
+        swap.fit(&h, pad);
+        DEVICE.with_borrow(|d| assert!(d.gpu == idle));
+        SLATE_REQUESTED.store(false, Release);
+        swap.fit(&h, pad);
+        assert!(!SLATE_ACTIVE.load(Acquire));
+        DEVICE.with_borrow(|d| assert!(d.cpu == color && d.gpu == color));
+        swap.restore(&h);
+        DEVICE.with_borrow(|d| assert!(d.cpu == original && d.gpu == original));
+    }
+}
+
+#[test]
+fn slate_initial_mount_and_failed_switch_keep_the_correct_atlas() {
+    use super::{KEYS, SLATE_ACTIVE, SLATE_REQUESTED};
+    use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+    let _one = crate::emu::tests::alone();
+    KEYS.store(0, Relaxed);
+    for slate in [false, true] {
+        for failure in [0, 1] {
+            let (h, mut swap, original) = fixture(expanded(true));
+            SLATE_REQUESTED.store(slate, Release);
+            swap.apply(&h, HANDLER, Pad::Plain).unwrap();
+            assert_eq!(SLATE_ACTIVE.load(Acquire), slate);
+            let before = DEVICE.with_borrow_mut(|d| {
+                d.fail_after = Some(d.uploads.len() + failure);
+                d.gpu.clone()
+            });
+            SLATE_REQUESTED.store(!slate, Release);
+            swap.fit(&h, Pad::Plain);
+            assert_eq!(SLATE_ACTIVE.load(Acquire), slate);
+            DEVICE.with_borrow(|d| {
+                assert!(d.fail_after.is_none());
+                assert!(d.cpu == before && d.gpu == before);
+            });
+            swap.restore(&h);
+            assert!(!SLATE_ACTIVE.load(Acquire));
+            DEVICE.with_borrow(|d| assert!(d.cpu == original && d.gpu == original));
+        }
+    }
+    SLATE_REQUESTED.store(true, Release);
+    let (h, mut swap, original) = setup(true);
+    swap.apply(&h, HANDLER, Pad::Plain).unwrap();
+    swap.light(&h, PHONE);
+    swap.fit(&h, Pad::Plain);
+    assert!(swap.lit() && !swap.full_model() && !SLATE_ACTIVE.load(Acquire));
+    swap.restore(&h);
+    DEVICE.with_borrow(|d| assert!(d.cpu == original && d.gpu == original));
+    SLATE_REQUESTED.store(false, Release);
+}
+
+#[test]
 fn full_model_declines_mismatched_profiles_and_rolls_back_partial_uploads() {
+    let _one = crate::emu::tests::alone();
     for failure in 0..=8 {
-        let Some(mut d) = expanded(true) else {
-            return;
-        };
+        let mut d = expanded(true);
         if failure == 8 {
             let ib = d.buffers[d.buffers.len() - 2].0;
             d.cpu[ib - START + body::head(10)] ^= 1;

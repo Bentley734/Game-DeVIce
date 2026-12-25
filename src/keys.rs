@@ -44,7 +44,7 @@ const K_F: usize = 19;
 /// (the shoulder buttons: only on systems that have them), nor View + Menu: held, that ends PengVIn.
 pub const AWAY: [&str; 3] = ["L2 + R2", "L1 + R1", "None"];
 /// How far a trigger is pulled to count.
-const PULLED: f32 = 0.5;
+pub(crate) const PULLED: f32 = 0.5;
 
 pub fn read(host: &Host) -> Raw {
     let (input, more) = (host.input(), &host.raw().input_more);
@@ -111,6 +111,12 @@ impl Raw {
         (keys + stick).clamp(-1.0, 1.0)
     }
 
+    #[cfg(windows)]
+    pub fn fast(&self) -> bool {
+        self.b(inp::PAD_RIGHT_SHOULDER) || self.vk[K_TAB]
+    }
+
+    #[cfg(not(windows))]
     pub fn fast(&self) -> bool {
         self.pad.right_trigger > PULLED && self.pad.left_trigger < PULLED || self.vk[K_TAB]
     }
@@ -224,9 +230,12 @@ pub mod tests {
     }
 
     #[test]
-    fn both_triggers_put_it_away_and_the_right_one_alone_runs_faster() {
+    fn close_chords_and_fast_forward_follow_the_host_layout() {
         assert!(pad(1.0, 1.0, 0).away(0) && !pad(1.0, 1.0, 0).fast());
-        assert!(pad(0.0, 1.0, 0).fast() && !pad(0.0, 1.0, 0).away(0));
+        assert!(!pad(0.0, 1.0, 0).away(0));
+        assert_eq!(pad(0.0, 1.0, 0).fast(), !cfg!(windows));
+        assert_eq!(pad(0.0, 0.0, inp::PAD_RIGHT_SHOULDER).fast(), cfg!(windows));
+        assert!(key(K_TAB).fast());
         assert!(!pad(1.0, 0.0, 0).away(0) && !pad(1.0, 0.0, 0).fast());
         let shoulders = inp::PAD_LEFT_SHOULDER | inp::PAD_RIGHT_SHOULDER;
         assert!(pad(0.0, 0.0, shoulders).away(1) && !pad(0.0, 0.0, shoulders).away(0));

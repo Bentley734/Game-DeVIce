@@ -9,6 +9,14 @@ Keyside and Digamma-PC code. The Windows rendering uses the modified Wikiti mesh
 and textures credited below. The software is licensed under GPL version 3.
 The VISE SDK headers in windows/sdk are by letilav0 (MIT, see sdk/LICENSE).
 The Windows installer uses the cover artwork supplied by Bentley734.
+
+The GBA Unhinged option adapts "Game Boy Advance SP Slate" by Urpo.
+https://sketchfab.com/3d-models/game-boy-advance-sp-slate-d645f514b3e64e0ead8253e8b58b31c4
+Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+The Windows port reduces and scales the mesh, combines the materials,
+animates the controls and maps the live emulator picture onto the LCD.
+
 The original credits and terms follow.
 
 Game DeVIce for PengVIn

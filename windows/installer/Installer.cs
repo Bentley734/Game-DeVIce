@@ -11,7 +11,7 @@ using System.Text;
 
 namespace GameDeviceSetup
 {
-    // The only install payload is the same ZIP published for manual installs.
+    // The manual ZIP never contains a core. LMB setup resources are handled separately.
     internal static class Package
     {
         internal const string Plugin = @"plugins\GameDevice.asi";
@@ -80,6 +80,7 @@ namespace GameDeviceSetup
         const string Stream = @"mods\stream";
         internal readonly string Root;
         internal readonly bool Vodka;
+        internal readonly LmbCore Core;
         internal bool Full, EnableLoader, ParkPlayer, AlreadyInstalled, Update;
         internal string MeshInfo, Backup;
         readonly string donor, selectedGame;
@@ -427,7 +428,7 @@ namespace GameDeviceSetup
                     "Your VISE stream loader has a custom configuration. Enable it manually before adding the model.")) return;
                 string digest = Package.FileHash(At(ParkedLoader));
                 if (!CanStream(digest == "6F152115B392F7CDB242E24F955233077D4F859680B743B72F9A158732BBFAB1" ||
-                    digest == "8A81AF8C9EDAE25C7EC60ABED171D5F4F783DF39A0D7072C9A75504862F13923",
+                    digest == LmbCore.Loader,
                     "Enable your version of vise-vfs.asi in VISE before adding the full model.")) return;
                 if (!CanStream(existingMesh == null ||
                     existingMesh.StartsWith(At(Stream + @"\GameDevice") + "\\", StringComparison.OrdinalIgnoreCase),
@@ -494,6 +495,7 @@ namespace GameDeviceSetup
             files = Package.Read();
             MeshInfo = "Standard display. You can add the full model later.";
             PlanMesh();
+            Core = automatic || ExplicitSource ? LmbCore.Inspect(this) : LmbCore.Skip;
             foreach (string rel in files.Keys)
             {
                 string path = At(rel);
@@ -534,8 +536,10 @@ namespace GameDeviceSetup
         void Put(string rel, LocalCopy sourceFile = null)
         {
             string path = At(rel);
-            string old = sourceFile == null ? expected[rel] : null;
-            string hash = sourceFile == null ? Package.Hash(files[rel]) : sourceFile.Digest;
+            bool core = rel == LmbCore.FileName;
+            byte[] data = sourceFile != null ? null : core ? Core.Replacement() : files[rel];
+            string old = sourceFile != null ? null : core ? Core.Original : expected[rel];
+            string hash = sourceFile == null ? Package.Hash(data) : sourceFile.Digest;
             Require((File.Exists(path) ? Package.FileHash(path) : null) == old,
                 "A file changed after review. Start again.\n" + path);
             if (old == hash) return;
@@ -555,7 +559,7 @@ namespace GameDeviceSetup
                 using (var f = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     staged = true;
-                    if (sourceFile == null) f.Write(files[rel],0,files[rel].Length);
+                    if (sourceFile == null) f.Write(data,0,data.Length);
                     else using (var source = File.OpenRead(At(sourceFile.Source))) source.CopyTo(f);
                 }
                 Require(Package.FileHash(stage) == hash, "Could not verify the staged file.");
@@ -572,11 +576,15 @@ namespace GameDeviceSetup
             finally { if (staged) File.Delete(stage); }
         }
 
-        internal void Install()
+        internal void Install() { Install(false); }
+
+        internal void Install(bool fixLmb)
         {
             CheckStopped(Root);
             // Recheck the same plan after the user reads the review screen.
             var fresh = new Installer(Root, Vodka, donor, selectedGame, automatic);
+            Require(!fixLmb || (Core.Available && fresh.Core.Original == Core.Original),
+                "The LMB core or loader is no longer eligible. Review the installation again.");
             Require(SameLibrary(fresh) && fresh.EnableLoader == EnableLoader && fresh.ParkPlayer == ParkPlayer &&
                 fresh.Full == Full && fresh.gameSource == gameSource && fresh.MeshInfo == MeshInfo &&
                 fresh.existingMesh == existingMesh && fresh.files.Count == files.Count &&
@@ -589,6 +597,13 @@ namespace GameDeviceSetup
                 foreach (var local in imports) Put(local.Destination, local);
                 if (ParkPlayer) Move(Legacy,Parked,true);
                 if (EnableLoader) Move(ParkedLoader,ActiveLoader,false);
+                if (fixLmb)
+                {
+                    CheckStopped(Root);
+                    Require(LmbCore.InspectActive(this).Original == Core.Original,
+                        "The LMB core or loader changed during installation.");
+                    Put(LmbCore.FileName);
+                }
                 Put(Package.Plugin);
                 undo.Clear();
             }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Windows setup 0.5.1-r14.1
+
+- Added an optional LMB repair for the mismatched shell rim when VISE ran out of tick callbacks before the stream loader could start. Select **Apply LMB shell fix (32 slots)** on the full 3D model review screen.
+- Setup verifies the 0.9.9 core, loader and manifests, backs up the original core and restores it if installation fails. Stock installations keep their stock features. The supported custom build keeps its iFruit, controller and CardLoot changes.
+- The r14 GameDevice.asi is unchanged. VODKA and manual ZIP installs leave the VISE core untouched.
+
 ## Windows 0.5.1-r14
 
 - Game Boy Color and Digamma now register as separate iFruit apps in GameDevice.asi. The two views take turns on one emulator worker.

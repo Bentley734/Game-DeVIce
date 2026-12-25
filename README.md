@@ -2,7 +2,9 @@
 
 Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
 
-**[Download the Windows installer · 0.5.1-r14](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14/Game-DeVIce-0.5.1-r14-Setup.exe)** · [Release notes, ZIPs and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r14) · [Installation, controls and saves](WINDOWS.md)
+**[Download the Windows installer · 0.5.1-r14.1](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14.1/Game-DeVIce-0.5.1-r14.1-Setup.exe)** · [Release notes, ZIPs and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r14.1) · [Installation, controls and saves](WINDOWS.md)
+
+**Seeing a mismatched rim on LMB?** Run setup r14.1 with **Full 3D model** selected. On **Review**, check **Apply LMB shell fix (32 slots)** and choose **Repair** if you already have r14. [Check compatibility and learn how to undo the fix](WINDOWS.md#lmb-shell-fix).
 
 One plugin installs **Game Boy Color** for the in-hand 3D model and **Digamma** for [Bentley734’s original phone player](https://github.com/Bentley734/Digamma-PC). Use either app to play the same cartridge. Put the handheld away or leave Digamma before opening the other. In Digamma choose **Quick Resume** to pick up the shared checkpoint.
 

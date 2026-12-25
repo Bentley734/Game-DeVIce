@@ -1,14 +1,14 @@
-# Game DeVIce + Digamma 0.5.1-r14 for VODKA and LMB
+# Game DeVIce + Digamma 0.5.1-r14.1 for VODKA and LMB
 
 Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. Release r14 pairs the 3D handheld with the [original Digamma-PC phone player](https://github.com/Bentley734/Digamma-PC) in one ASI. It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on VODKA and 0.9.9 on LMB.
 
 ## Install and play
 
-Download and run [Game-DeVIce-0.5.1-r14-Setup.exe](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14/Game-DeVIce-0.5.1-r14-Setup.exe). The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
+Download and run [Game-DeVIce-0.5.1-r14.1-Setup.exe](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14.1/Game-DeVIce-0.5.1-r14.1-Setup.exe). The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
 
 1. Close the game and the standalone Digamma player. Run the EXE and select VODKA or LMB. For portable installations, browse to the directory containing the game launcher executable, `vise_core.dll` and `plugins`.
 2. Setup prepares the [full 3D model](#full-3d-model) by default. Choose **Standard display** to skip this step. If detection fails, you can review a standard installation or go back and use **Game folder…** or **Screen file…**.
-3. Check the display mode and proposed changes before selecting **Install**, **Update** or **Repair**. If present, the old `mods\Digamma\Player.dll` causes setup to offer to park its folder as `mods\Digamma-Desktop`. Go back or close setup to cancel. Shared phone plugins are left in place.
+3. Review the display mode and proposed changes. If you see a mismatched rim on LMB, check [**Apply LMB shell fix (32 slots)**](#lmb-shell-fix) when offered. Select **Install**, **Update** or **Repair**. Setup parks an old desktop Digamma player folder as `mods\Digamma-Desktop` if present. Go back or close setup to cancel. Shared phone plugins stay in place.
 4. Use **Open ROM folders** to add cartridges. Install separately for each launcher you use. Leave LMB Clean Session off.
 
 Setup checks the embedded plugin digest, backs up replaced files under `mods\GameDevice\Setup Backups` and rolls back failed installs. It preserves settings, cartridge files and saves. To update later, run the new installer with the game closed.
@@ -24,7 +24,7 @@ Setup checks the embedded plugin digest, backs up replaced files under `mods\Gam
 
 ### Manual ZIP
 
-Close the game. Extract [Game-DeVIce-0.5.1-r14-VODKA-LMB.zip](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14/Game-DeVIce-0.5.1-r14-VODKA-LMB.zip) into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale. For a manual upgrade, park a legacy `mods\Digamma` player folder as `mods\Digamma-Desktop` first to avoid two Digamma tiles. Copy any missing cartridges into the shared ROM folders. Use the EXE for automatic migration.
+Close the game. Extract [Game-DeVIce-0.5.1-r14.1-VODKA-LMB.zip](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14.1/Game-DeVIce-0.5.1-r14.1-VODKA-LMB.zip) into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale. For a manual upgrade, park a legacy `mods\Digamma` player folder as `mods\Digamma-Desktop` first to avoid two Digamma tiles. Copy any missing cartridges into the shared ROM folders. Use the EXE for automatic migration.
 
 | Launcher | Installation root |
 | --- | --- |
@@ -55,6 +55,16 @@ python -I .\mods\GameDevice\tools\screen_mesh.py "C:\path\to\le_screen_b_smartph
 ```
 
 The standard display gains space for the original mesh. It shows the normal phone when the app is closed. Leave the separate `_play` asset alone. Install only one override for the standard display. The game archive stays unchanged. To remove this override, close the game and move the generated file outside the stream folder.
+
+### LMB shell fix
+
+If the handheld has a different color around its edges, look in `vise.log` for a `vise-vfs.asi` startup failure with `out_of_memory` and a Game DeVIce `stock display fallback` message. Other plugins can use all 16 VISE tick callbacks before the stream loader starts. The full display mesh then fails to load.
+
+Close the game, run setup r14.1 and select **LMB** and **Full 3D model**. On **Review**, check **Apply LMB shell fix (32 slots)**. Choose **Repair** if r14 is already installed. The checkbox starts off because the fix replaces the shared `vise_core.dll` used by all plugins in that launcher. Setup keeps the r14 game plugin. The manual ZIP leaves VISE alone.
+
+Setup checks the LMB 0.9.9 VISE manifests, the actual core and the stream loader for Windows x64 game build 1.0.2.1. The stock build gets 32 callbacks with the stock features. The recognized custom build keeps its iFruit paging, controller and CardLoot changes. Setup skips VODKA, mixed launcher folders, standard display, unrecognized versions and already fixed cores. If the checkbox is missing, check the review message and make sure stream overrides are enabled. Leave **Clean Session** off.
+
+After launch, look for `32 tick slots` and a full model activation in `vise.log`. A launcher repair may restore the stock core. If the problem returns, run setup again. To undo just the shell fix, close LMB and restore `mods\GameDevice\Setup Backups\<timestamp>\vise_core.dll` from that setup run to the same LMB `bin` directory. Only restore it while that same VISE version is installed.
 
 ### Cartridges and controls
 
@@ -137,14 +147,22 @@ To remove this release, close the game and disable `plugins\GameDevice.asi`. Mov
 
 ## Source and verification
 
-The [r14 source archive](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14/Game-DeVIce-0.5.1-r14-VODKA-LMB-source.zip) includes the Rust player, Digamma phone UI and artwork, bundled C cores, C++ VISE bridge, installer, compiled art and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti and the Game Boy Advance SP Slate is by Urpo. Both are credited under CC BY 4.0.
+The [r14.1 source archive](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14.1/Game-DeVIce-0.5.1-r14.1-VODKA-LMB-source.zip) includes the Rust player, Digamma phone UI and artwork, bundled C cores, C++ VISE bridge, installer, compiled art and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti and the Game Boy Advance SP Slate is by Urpo. Both are credited under CC BY 4.0.
 
 The build uses the included `src/art/slate.mesh` and `src/art/slate.rgba`. To rebuild those assets from the original Sketchfab ZIP, install NumPy and Pillow for Python 3.11 or later, then run `python src/art/slate.py path/to/game-boy-advance-sp-slate.zip`. The converter checks the archive version, simplifies the model and reserves a 420 × 280 live display. The plugin needs no separate model files at runtime.
 
 Build on Windows with Visual Studio C++ x64 build tools, Rust 1.98.1 for x86_64-pc-windows-msvc and LLVM-MinGW UCRT. Put Cargo on PATH, set `LLVM_MINGW` to the toolchain root, and fetch the locked dependencies once with `cargo +1.98.1 fetch --locked`. Run `windows\plugin.cmd test` from the source root. The output is `target\GameDevice.asi`. To include the six additional homebrew core checks, set `DG_CORE_TESTS` to the demo ROM directory generated by Digamma-PC's test build. The upstream Linux build instructions remain in README.md.
 
-After building the plugin, use Python 3.11 or newer for `python windows\package.py`. Then run `windows\installer\build.cmd`. The installer uses the built-in 64-bit .NET Framework compiler and embeds the release ZIP and cover image. The final step writes `dist\SHA256SUMS.txt` for the setup EXE and both ZIPs.
+After building the plugin, use Python 3.11 or newer for `python windows\package.py`. This creates both ZIPs. The installer additionally needs the [VISE v0.9.9 source ZIP](https://api.github.com/repos/letilav0/VISE/zipball/v0.9.9) and [Dear ImGui v1.91.6 source ZIP](https://github.com/ocornut/imgui/archive/refs/tags/v1.91.6.zip). Save them under the filenames used below. From the project root in an x64 MSVC developer prompt with Git, Ninja and CMake 3.24 or newer on PATH, run
 
-Run `windows\installer\test.cmd` for isolated install and rollback tests. Optional inputs include `GAME_DEVICE_TEST_GAME` for the local 1.0.2.1 game folder, `GAME_DEVICE_TEST_SCREEN` for the original ZDR and `GAME_DEVICE_TEST_VFS` for a supported stream loader. The tests leave live installations unchanged.
+```bat
+python windows\installer\vise\prepare.py VISE-0.9.9.zip imgui-1.91.6.zip
+windows\installer\build.cmd
+windows\installer\test.cmd
+```
+
+The preparation script verifies both inputs, applies each patch to a separate clean tree, builds and tests both cores offline, then generates the DLLs and their expected hashes in `target`. Pass `--sdl path\to\SDL3.dll` for the optional controller test. The built-in x64 .NET Framework compiler embeds the two cores, the manual ZIP and the cover image in setup. The build writes `dist\SHA256SUMS.txt` for the EXE and both ZIPs.
+
+The installer tests run in temporary folders. Optional environment variables point to read-only inputs. Use `GAME_DEVICE_TEST_GAME` for the local 1.0.2.1 game folder, `GAME_DEVICE_TEST_SCREEN` for the original ZDR and `GAME_DEVICE_TEST_VFS` for a supported stream loader. With the original screen and 0.9.9 loader, set `GAME_DEVICE_TEST_VISE_STOCK` and `GAME_DEVICE_TEST_VISE_PAGING` to the respective original 16-slot DLLs for upgrade and rollback tests. Set `GAME_DEVICE_TEST_LMB` to the LMB bin folder to check its manifests.
 
 The offline tests cover the compiled ASI lifecycle, simulated VISE phone and HUD behavior, wired and wireless input reports, menu navigation, model changes, restoration after a failed upload, isolated cartridge storage, the software renderer, clocks, saves and core execution. Set `GD_TEST_SONY=1` to require a live PlayStation controller during tests. Pass launcher executable paths to `target\streamed_test.exe` to check supported builds on disk. Real gameplay, the physical hand pose, rendering on a live GPU and the optional cartridge-specific editor still need in-game verification.

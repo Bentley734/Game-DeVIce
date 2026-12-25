@@ -1,0 +1,53 @@
+diff --git a/cmake/vise_version_info.rc.in b/cmake/vise_version_info.rc.in
+index 04adf45..fec9122 100644
+--- a/cmake/vise_version_info.rc.in
++++ b/cmake/vise_version_info.rc.in
+@@ -2,7 +2,8 @@
+ // FILEVERSION / PRODUCTVERSION are four 16-bit integers. The string fields
+ // keep the release token, including a pre-release suffix when there is one.
+ 
+-VS_VERSION_INFO VERSIONINFO
++// Use the numeric VS_VERSION_INFO resource ID even when winver.h is absent.
++1 VERSIONINFO
+ FILEVERSION @VISE_FILEVERSION_CSV@
+ PRODUCTVERSION @VISE_FILEVERSION_CSV@
+ FILEFLAGSMASK 0x3fL
+diff --git a/core/CMakeLists.txt b/core/CMakeLists.txt
+index 00c188f..aab638e 100644
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -163,7 +163,7 @@ if(WIN32 AND (VISE_BUILD_ADAPTERS OR (VISE_BUILD_HOSTS AND VISE_BUILD_PLUGINS)))
+         PREFIX ""
+         SUFFIX ".dll"
+     )
+-    vise_attach_win32_version(vise_core_dll DESCRIPTION "VISE core runtime")
++    vise_attach_win32_version(vise_core_dll DESCRIPTION "VISE core runtime (Game DeVIce LMB build, 32 tick slots)")
+     target_compile_definitions(vise_core_dll PRIVATE VISE_BUILDING_CORE_DLL)
+     target_link_libraries(vise_core_dll PRIVATE
+         vise::offline_core
+diff --git a/core/include/vise/offline_core.hpp b/core/include/vise/offline_core.hpp
+index 352c279..e4f7e9a 100644
+--- a/core/include/vise/offline_core.hpp
++++ b/core/include/vise/offline_core.hpp
+@@ -25,7 +25,8 @@ namespace vise::offline {
+ // core alive until all its sessions have been destroyed.
+ class Core {
+ public:
+-    static constexpr std::size_t tick_capacity = 16;
++    // Leave room for late-loading plugins such as vise-vfs alongside LMB's phone apps.
++    static constexpr std::size_t tick_capacity = 32;
+     static constexpr std::size_t ui_capacity = 16;
+     static constexpr std::size_t event_capacity = 64;
+     static constexpr std::size_t script_capacity = vise::core::FiberScheduler::max_fibers;
+diff --git a/core/src/core_dll.cpp b/core/src/core_dll.cpp
+index 8ae1949..e2d015d 100644
+--- a/core/src/core_dll.cpp
++++ b/core/src/core_dll.cpp
+@@ -7197,6 +7197,7 @@ public:
+         }
+         log(VISE_LOG_INFO,
+             "vise_core bootstrap started; version=" + bundle_version + "; root=" + path_to_utf8(root_path));
++        log(VISE_LOG_INFO, "[Game DeVIce LMB] VISE 0.9.9 with 32 tick slots");
+         if (!log_opened) {
+             log(VISE_LOG_WARN,
+                 "vise.log could not be opened at '" + path_to_utf8(primary_log) +

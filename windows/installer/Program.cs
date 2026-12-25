@@ -12,9 +12,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Game DeVIce + Digamma for Windows")]
 [assembly: AssemblyDescription("Game Boy Color and Digamma for VODKA and LMB")]
 [assembly: AssemblyCompany("Bentley734")]
-[assembly: AssemblyVersion("0.5.1.18")]
-[assembly: AssemblyFileVersion("0.5.1.18")]
-[assembly: AssemblyInformationalVersion("0.5.1-r14")]
+[assembly: AssemblyVersion("0.5.1.19")]
+[assembly: AssemblyFileVersion("0.5.1.19")]
+[assembly: AssemblyInformationalVersion("0.5.1-r14.1")]
 
 namespace GameDeviceSetup
 {
@@ -108,6 +108,7 @@ namespace GameDeviceSetup
         bool automatic = true;
         string root, model, gameDir;
         Installer plan;
+        CheckBox lmbFix;
         TextBox destination;
         string[] homes = { Installer.DefaultRoot(true), Installer.DefaultRoot(false) };
 
@@ -120,7 +121,7 @@ namespace GameDeviceSetup
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            Text = "Game DeVIce + Digamma Setup";
+            Text = "Game DeVIce + Digamma Setup  r14.1";
             BackColor = Dark;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var space = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -280,12 +281,25 @@ namespace GameDeviceSetup
             Page("02   /   03      REVIEW",verb + " for " + (vodka ? "VODKA" : "LMB"));
             var path = LabelAt(pane,plan.Root,0,0,376,44,copy,Soft);
             path.AutoEllipsis = true;
-            string summary = (plan.AlreadyInstalled ? "Verify GameDevice.asi r14 and repair missing files." :
+            lmbFix = null;
+            int start = 56;
+            if (plan.Core.Available)
+            {
+                lmbFix = new CheckBox {
+                    Text = "Apply LMB shell fix (32 slots)", Checked = false, Font = strong,
+                    ForeColor = Pink, BackColor = Dark, Bounds = Box(0,48,376,36),
+                    AccessibleDescription = plan.Core.Info
+                };
+                pane.Controls.Add(lmbFix);
+                start = 90;
+            }
+            string summary = (plan.Core.Info.Length == 0 ? "" : plan.Core.Info + "\r\n\r\n") +
+                (plan.AlreadyInstalled ? "Verify GameDevice.asi r14 and repair missing files." :
                 plan.Update ? "Back up GameDevice.asi and update it to r14." : "Install GameDevice.asi r14 for both phone apps.") +
                 "\r\n" + plan.MeshInfo +
                 (plan.EnableLoader ? "\r\nEnable the installed VISE stream loader for Game DeVIce only." : "") +
                 "\r\n\r\n" + plan.LibrarySummary(false);
-            TextArea(pane,summary,0,56,376,275,copy);
+            TextArea(pane,summary,0,start,376,331-start,copy);
             ButtonAt("Back",0,351,106,48,Choose);
             ButtonAt(plan.Full ? verb : verb + " standard display",116,351,260,48,RunInstall,true);
         }
@@ -293,14 +307,21 @@ namespace GameDeviceSetup
         {
             pane.Enabled = false;
             UseWaitCursor = true;
-            try { plan.Install(); Done(); }
+            try
+            {
+                bool fix = lmbFix != null && lmbFix.Checked;
+                plan.Install(fix);
+                Done(fix);
+            }
             catch (Exception ex) { Warn(ex); Choose(); }
             finally { UseWaitCursor = false; pane.Enabled = true; }
         }
-        void Done()
+        void Done(bool fixedCore)
         {
             Page("03   /   03      COMPLETE","Ready to play");
-            string details = (plan.Full ? "Full 3D model ready." : "Standard display installed.") +
+            string details = (fixedCore ? "LMB shell fix installed. Previous core saved in the backup below.\r\n\r\n" :
+                plan.Core.Available ? "Shared VISE core unchanged. Run setup again to add the optional shell fix.\r\n\r\n" : "") +
+                (plan.Full ? "Full 3D display files verified." : "Standard display installed.") +
                 " Launch " + (vodka ? "VODKA" : "LMB with Clean Session off") +
                 " and open Game Boy Color or Digamma on iFruit. Press Down on the bottom row for the next page." +
                 "\r\n\r\n" + plan.LibrarySummary(true) +
@@ -332,6 +353,7 @@ namespace GameDeviceSetup
             {
                 var files = Package.Read();
                 string info = Encoding.UTF8.GetString(files[Package.Data + @"\NOTICE.txt"]) + "\n\n" +
+                    Encoding.UTF8.GetString(files[Package.Data + @"\licenses\windows\installer\vise\LICENSE.txt"]) + "\n\n" +
                     Encoding.UTF8.GetString(files[Package.Data + @"\LICENSE"]);
                 using (var f = new Form { Text = "Credits and licenses", FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent,

@@ -569,6 +569,116 @@ namespace GameDeviceSetup
             Check(Package.FileHash(full.At(Profile)) == ScreenMesh.ExpandedHash, "Missing scoped model");
         }
 
+        static void LmbResources()
+        {
+            foreach (string variant in new[] { "Stock", "Paging" })
+            using (var stream = Package.Resource("Lmb" + variant + ".dll"))
+            using (var output = new MemoryStream())
+            {
+                stream.CopyTo(output);
+                Check(Package.Hash(output.ToArray()) == (variant == "Stock" ? LmbHashes.Stock : LmbHashes.Paging),
+                    "Invalid embedded " + variant + " core");
+            }
+            Check(LmbHashes.Stock != LmbHashes.Paging, "Duplicate LMB variants");
+            Check(payload[Data + @"licenses\windows\installer\vise\LICENSE.txt"].Length > 0, "Missing VISE license");
+        }
+
+        static string LmbFixture(string name, string core, string loader, bool parked = false)
+        {
+            string root = Fixture(name, "larp-znver5.exe");
+            File.Copy(core, Path.Combine(root, LmbCore.FileName), true);
+            if (parked) ParkLoader(root, loader);
+            else File.Copy(loader, Path.Combine(root, Installer.ActiveLoader));
+            Write(root, "vise-bundle.json", "{\"version\":\"0.9.9\",\"target_build\":\"1.0.2.1\"," +
+                "\"platform\":\"windows-x64\",\"core_library\":\"vise_core.dll\"}");
+            Write(root, "vise-install-state.json", "{\"version\":\"0.9.9\",\"files\":{\"vise_core.dll\":\"" +
+                LmbCore.Stock.ToLowerInvariant() + "\",\"plugins/vise-vfs.asi\":\"" + LmbCore.Loader.ToLowerInvariant() + "\"}}");
+            return root;
+        }
+
+        static void LmbRepair(string screen, string loader, string stock)
+        {
+            string root = LmbFixture("lmb-stock", stock, loader);
+            var plan = new Installer(root, false, screen);
+            Check(plan.Core.Original == LmbCore.Stock, "Expected stock offer");
+            plan.Install();
+            Check(Package.FileHash(plan.At(LmbCore.FileName)) == LmbCore.Stock, "Changed core without opt-in");
+            var repair = new Installer(root, false, null);
+            Check(repair.AlreadyInstalled && repair.Full && repair.Core.Available, "Missing repair option");
+            repair.Install(true);
+            Check(Package.FileHash(plan.At(LmbCore.FileName)) == LmbHashes.Stock &&
+                Package.FileHash(Path.Combine(repair.Backup, LmbCore.FileName)) == LmbCore.Stock, "Bad stock repair");
+            VerifyPayload(root);
+            string before = Snapshot(root);
+            var repeat = new Installer(root, false, null);
+            Check(!repeat.Core.Available && repeat.Core.Info.Contains("already installed"), "Repeat fix offered");
+            repeat.Install();
+            Check(before == Snapshot(root), "Repair not idempotent");
+        }
+
+        static void LmbPaging(string screen, string loader, string paging, bool locked)
+        {
+            string root = LmbFixture(locked ? "lmb-rollback" : "lmb-paging", paging, loader, true);
+            Previous(root);
+            var plan = new Installer(root, false, screen);
+            Check(plan.EnableLoader && plan.Core.Original == LmbCore.Paging, "Expected paging upgrade");
+            if (locked)
+            {
+                string before = Snapshot(root);
+                using (var held = File.Open(plan.At(Package.Plugin), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try { plan.Install(true); throw new Exception("Locked plugin replaced"); }
+                    catch (Exception ex)
+                    {
+                        int code = ex.HResult & 65535;
+                        if (!(ex is IOException || ex is UnauthorizedAccessException) ||
+                            !(code == 32 || code == 5 || code == 33) || plan.Backup == null) throw;
+                    }
+                }
+                Check(before == Snapshot(root), "Incomplete LMB rollback");
+                return;
+            }
+            plan.Install(true);
+            VerifyPayload(root);
+            Check(Package.FileHash(plan.At(LmbCore.FileName)) == LmbHashes.Paging &&
+                Package.FileHash(Path.Combine(plan.Backup, LmbCore.FileName)) == LmbCore.Paging &&
+                Package.FileHash(plan.At(Installer.ActiveLoader)) == LmbCore.Loader, "Wrong custom variant or VFS");
+            foreach (var file in new[] { Data + "settings.ini", Data + @"saves\GBA\fixture.gba.sav" })
+                Check(File.ReadAllText(plan.At(file)) == "keep " + file, "Lost user data");
+        }
+
+        static void LmbGuards(string screen, string loader, string stock)
+        {
+            string root = LmbFixture("lmb-eligibility", stock, loader);
+            Check(!new Installer(root, false, null, null, false).Core.Available, "Offered in standard mode");
+            Write(root, "vodka.exe");
+            Check(!new Installer(root, true, screen).Core.Available &&
+                !new Installer(root, false, screen).Core.Available, "Offered for VODKA or mixed folder");
+            File.Delete(Path.Combine(root, "vodka.exe"));
+            var plan = new Installer(root, false, screen);
+            Check(plan.Core.Available, "Expected valid baseline");
+            foreach (string file in new[] { "vise-bundle.json", "vise-install-state.json",
+                Installer.ActiveLoader, LmbCore.FileName })
+            {
+                byte[] original = File.ReadAllBytes(plan.At(file));
+                Write(root, file, file == "vise-bundle.json" ?
+                    Encoding.UTF8.GetString(original).Replace("0.9.9", "0.9.10") : "changed");
+                string before = Snapshot(root);
+                Check(!new Installer(root, false, screen).Core.Available, "Offered for modified " + file);
+                Reject(() => plan.Install(true), "no longer eligible");
+                Check(before == Snapshot(root), "Wrote files after changed " + file);
+                File.WriteAllBytes(plan.At(file), original);
+            }
+        }
+
+        static void LmbBundle(string screen, string loader, string stock, string bin)
+        {
+            string root = LmbFixture("lmb-manifests", stock, loader);
+            foreach (var file in new[] { "vise-bundle.json", "vise-install-state.json" })
+                File.Copy(Path.Combine(bin, file), Path.Combine(root, file), true);
+            Check(new Installer(root, false, screen).Core.Original == LmbCore.Stock, "Unrecognized installed manifests");
+        }
+
         static int Main()
         {
             try
@@ -623,6 +733,25 @@ namespace GameDeviceSetup
                         }
                         else Run("optional scoped VFS activation", () => EnableLoader(donor, loader));
                         Run("locked ASI rolls back full model and loader", () => LockedPlugin(donor, loader));
+                    }
+                    Run("LMB embedded core checksums and licenses", LmbResources);
+                    string stock = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_VISE_STOCK");
+                    string paging = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_VISE_PAGING");
+                    string bin = Environment.GetEnvironmentVariable("GAME_DEVICE_TEST_LMB");
+                    if (!String.IsNullOrEmpty(donor) && !String.IsNullOrEmpty(loader))
+                    {
+                        if (!String.IsNullOrEmpty(stock))
+                        {
+                            Run("LMB opt-out, stock repair, backup and repeat", () => LmbRepair(donor, loader, stock));
+                            Run("LMB skip and review guards", () => LmbGuards(donor, loader, stock));
+                            if (!String.IsNullOrEmpty(bin))
+                                Run("LMB installed manifests", () => LmbBundle(donor, loader, stock, bin));
+                        }
+                        if (!String.IsNullOrEmpty(paging))
+                        {
+                            Run("LMB paging upgrade and parked loader", () => LmbPaging(donor, loader, paging, false));
+                            Run("LMB core and loader rollback", () => LmbPaging(donor, loader, paging, true));
+                        }
                     }
                     Console.WriteLine("{0} installer tests passed.", count);
                     return 0;

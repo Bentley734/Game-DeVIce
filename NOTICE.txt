@@ -16,6 +16,14 @@ and textures credited below. The software is licensed under GPL version 3.
 The VISE SDK headers in windows/sdk are by letilav0 (MIT, see sdk/LICENSE).
 The Windows installer uses the cover artwork supplied by Bentley734.
 
+Setup r14.1 includes two optional modified builds of letilav0's VISE 0.9.9
+for LMB. Both increase the tick callback capacity to 32. The paging build
+also retains the custom iFruit, controller and CardLoot changes.
+https://github.com/letilav0/VISE/tree/v0.9.9
+MIT notices for VISE, Dear ImGui and ProggyClean are included in
+windows/installer/vise/LICENSE.txt in the source and under
+licenses/windows/installer/vise/LICENSE.txt in the installed package.
+
 The GBA Unhinged option adapts "Game Boy Advance SP Slate" by Urpo.
 https://sketchfab.com/3d-models/game-boy-advance-sp-slate-d645f514b3e64e0ead8253e8b58b31c4
 Creative Commons Attribution 4.0 International (CC BY 4.0)

@@ -4,3 +4,4 @@
 *.mesh binary
 *.rgba binary
 *.cmd text eol=crlf
+windows/installer/vise/*.patch text eol=lf whitespace=-blank-at-eol

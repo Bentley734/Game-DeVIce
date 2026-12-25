@@ -22,6 +22,9 @@ EXTRA_FILES = {
     'windows/sdk/LICENSE', 'windows/sdk/game_ui.hpp', 'windows/sdk/vise.h',
     'windows/build.cmd', 'windows/plugin.cmd', 'windows/package.py',
     'windows/screen_mesh.py', 'windows/digamma/LICENSE', 'windows/digamma/NOTICE.txt',
+    'windows/installer/vise/prepare.py', 'windows/installer/vise/phone_steam_test.cpp',
+    'windows/installer/vise/stock.patch', 'windows/installer/vise/paging.patch',
+    'windows/installer/vise/LICENSE.txt',
     'windows/digamma/art/iphone.rgba',
     *('windows/digamma/art/' + name + '.bgra' for name in [
         'pocket-black', 'atomic-pink', 'pikachu', 'bulbasaur', 'charmander', 'squirtle', 'rayquaza-sp']),
@@ -113,7 +116,7 @@ def source_paths():
         raise ValueError("tests/demo.gbc is not the original homebrew fixture")
     required = {'src/windows.rs', 'windows/world.cpp'}
     required.update('windows/installer/' + name for name in (
-        'ScreenMesh.cs', 'GameArchive.cs', 'GamePaths.cs', 'Cover.jpg', 'Installer.cs', 'Program.cs', 'build.cmd',
+        'ScreenMesh.cs', 'GameArchive.cs', 'GamePaths.cs', 'Cover.jpg', 'Installer.cs', 'LmbCore.cs', 'Program.cs', 'build.cmd',
         'test.cmd', 'InstallerTests.cs', 'Setup.ico', 'setup.manifest'))
     if not required <= files:
         raise ValueError(f"missing project sources: {sorted(required - files)}")
@@ -125,7 +128,7 @@ def main():
     parser.add_argument('--checksums', action='store_true',
                         help='Hash the finished installer and both release ZIPs without rebuilding them.')
     args = parser.parse_args()
-    version = 'Game-DeVIce-0.5.1-r14'
+    version = 'Game-DeVIce-0.5.1-r14.1'
     name = version + '-VODKA-LMB'
     dest = Path('dist')
     dest.mkdir(exist_ok=True)
@@ -149,7 +152,7 @@ def main():
             mod.mkdir(base + 'roms/' + folder + '/')
         for f in ['WINDOWS.md', 'NOTICE.txt', 'LICENSE']:
             mod.write(f, base + f)
-        for f in ['windows/digamma/LICENSE', 'windows/digamma/NOTICE.txt']:
+        for f in ['windows/digamma/LICENSE', 'windows/digamma/NOTICE.txt', 'windows/installer/vise/LICENSE.txt']:
             mod.write(f, base + 'licenses/' + f)
         for f in paths:
             if f.startswith(('upstream/', 'windows/sdk/')) and Path(f).stem.lower() in notices:

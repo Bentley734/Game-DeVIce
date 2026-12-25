@@ -1,0 +1,1106 @@
+diff --git a/cmake/vise_version_info.rc.in b/cmake/vise_version_info.rc.in
+index 04adf45..fec9122 100644
+--- a/cmake/vise_version_info.rc.in
++++ b/cmake/vise_version_info.rc.in
+@@ -2,7 +2,8 @@
+ // FILEVERSION / PRODUCTVERSION are four 16-bit integers. The string fields
+ // keep the release token, including a pre-release suffix when there is one.
+ 
+-VS_VERSION_INFO VERSIONINFO
++// Use the numeric VS_VERSION_INFO resource ID even when winver.h is absent.
++1 VERSIONINFO
+ FILEVERSION @VISE_FILEVERSION_CSV@
+ PRODUCTVERSION @VISE_FILEVERSION_CSV@
+ FILEFLAGSMASK 0x3fL
+diff --git a/core/CMakeLists.txt b/core/CMakeLists.txt
+index 00c188f..e830889 100644
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -163,7 +163,7 @@ if(WIN32 AND (VISE_BUILD_ADAPTERS OR (VISE_BUILD_HOSTS AND VISE_BUILD_PLUGINS)))
+         PREFIX ""
+         SUFFIX ".dll"
+     )
+-    vise_attach_win32_version(vise_core_dll DESCRIPTION "VISE core runtime")
++    vise_attach_win32_version(vise_core_dll DESCRIPTION "VISE core runtime (local LMB build for CardLoot and iFruit)")
+     target_compile_definitions(vise_core_dll PRIVATE VISE_BUILDING_CORE_DLL)
+     target_link_libraries(vise_core_dll PRIVATE
+         vise::offline_core
+diff --git a/core/include/vise/dx12_imgui_overlay.hpp b/core/include/vise/dx12_imgui_overlay.hpp
+index d600807..c775f16 100644
+--- a/core/include/vise/dx12_imgui_overlay.hpp
++++ b/core/include/vise/dx12_imgui_overlay.hpp
+@@ -243,6 +243,21 @@ constexpr bool overlay_command_list_is_reusable(std::uint64_t completed_fence,
+     return completed_fence >= list_fence;
+ }
+ 
++// Normal frames only need the selected ring slot's own fence to complete so
++// back-to-back presents (e.g. under frame generation) can record into free
++// slots without flickering. Backend-wide transitions (RTV format rebind or
++// custom font atlas rebuild) tear down shared ImGui DX12 resources and must
++// wait for the latest submitted overlay fence to drain.
++constexpr std::uint64_t overlay_required_fence_for_frame(
++    std::uint64_t slot_fence,
++    std::uint64_t latest_submitted_fence,
++    bool requires_gpu_drain) noexcept
++{
++    if (!requires_gpu_drain)
++        return slot_fence;
++    return latest_submitted_fence >= slot_fence ? latest_submitted_fence : slot_fence;
++}
++
+ // Kerosene and Streamline wrap IDXGISwapChain. The wrapper pointer and a
+ // QueryInterface pointer can differ while IUnknown identity matches.
+ constexpr bool same_swap_chain_identity(const void* bound,
+@@ -755,7 +770,6 @@ private:
+     Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
+     HANDLE fence_event_ = nullptr;
+     std::atomic<UINT64> next_fence_value_{0u};
+-    UINT64 command_list_fence_ = 0u;
+     UINT rtv_descriptor_size_ = 0u;
+     UINT srv_descriptor_size_ = 0u;
+     std::bitset<srv_heap_capacity> srv_used_mask_{};
+@@ -784,6 +798,7 @@ private:
+     DXGI_FORMAT hdr_dst_format_ = DXGI_FORMAT_UNKNOWN;
+     std::array<FrameSlot, max_buffers> buffers_{};
+     std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>, frame_ring_size> frame_allocators_{};
++    std::array<Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList>, frame_ring_size> frame_command_lists_{};
+     std::array<UINT64, frame_ring_size> imgui_frame_fences_{};
+     uint32_t buffer_count_ = 0u;
+     uint32_t imgui_frames_in_flight_ = 0u;
+diff --git a/core/include/vise/game_ui_runtime.hpp b/core/include/vise/game_ui_runtime.hpp
+index f7424bb..29f9979 100644
+--- a/core/include/vise/game_ui_runtime.hpp
++++ b/core/include/vise/game_ui_runtime.hpp
+@@ -618,6 +618,10 @@ struct GameUiRuntime {
+         // phone_nav_hold_serial when the claim up was made: its release ends
+         // only a hold that a launch made before it.
+         uint64_t overlay_hold_serial = 0u;
++        // Back can reach the stock Home queue just before or just after the
++        // app sees the same button. Only an undrained queue can owe a Back.
++        uint64_t overlay_back_seen_until = 0u;
++        uint64_t released_back_until = 0u;
+     };
+     std::mutex phone_lifecycle_mutex; // leaf lock; never touch game memory while held
+     PhoneLifecycle phone_lifecycle{};
+@@ -704,12 +708,12 @@ struct GameUiRuntime {
+     // or the tick that meets another home).
+     struct PhoneNav {
+         int32_t last_slot = -1;
+-        bool down_held = false;
+-        bool up_held = false;
+-        uint8_t pad_source = 0u;   // 0 keyboard/none, 1 XInput, 2 GameInput (changes cancel a turn)
++        uint16_t held = 0u;      // One complete press/release per page turn.
++        bool chord = false;      // A trainer or another app owns this chord until release.
++        uint8_t pad_source = 0u;   // 0 keyboard/none, 1 XInput, 2 GameInput, 3 SDL Steam Controller
+         uint64_t quiet_until = 0u; // steady clock ms: no turn before this
+         uint64_t home = 0u;
+-        int8_t armed = 0;          // +1 Down, -1 Up: pressed where the page turns
++        int8_t armed = 0;          // +/-1 vertical edge, +/-2 shoulder, +3 Right edge
+         int32_t armed_slot = -1;   // the focus at that press; the turn comes after the key up
+         uint32_t release_ticks = 0u; // ticks since the armed key came up
+         uint32_t focus_wait = 0u;  // ticks left for the view's focus after a turn
+@@ -1077,7 +1081,8 @@ struct GameUiRuntime {
+     std::mutex picture_mutex; // guards `pictures` and `aliases`
+     std::mutex picture_write_mutex; // serializes store changes across script and map calls
+     // picture_load and picture_rgba share these, for all scripts and plugins.
+-    static constexpr std::size_t max_pictures = 64u;
++    // Leave room for app screens after the phone icons and TCG art load.
++    static constexpr std::size_t max_pictures = 160u;
+     std::array<PictureEntry, max_pictures> pictures{};
+     std::array<PictureAlias, 16> aliases{};
+     std::mutex track_mutex;
+diff --git a/core/include/vise/offline_core.hpp b/core/include/vise/offline_core.hpp
+index 352c279..e4f7e9a 100644
+--- a/core/include/vise/offline_core.hpp
++++ b/core/include/vise/offline_core.hpp
+@@ -25,7 +25,8 @@ namespace vise::offline {
+ // core alive until all its sessions have been destroyed.
+ class Core {
+ public:
+-    static constexpr std::size_t tick_capacity = 16;
++    // Leave room for late-loading plugins such as vise-vfs alongside LMB's phone apps.
++    static constexpr std::size_t tick_capacity = 32;
+     static constexpr std::size_t ui_capacity = 16;
+     static constexpr std::size_t event_capacity = 64;
+     static constexpr std::size_t script_capacity = vise::core::FiberScheduler::max_fibers;
+diff --git a/core/src/core_dll.cpp b/core/src/core_dll.cpp
+index 8ae1949..d39f548 100644
+--- a/core/src/core_dll.cpp
++++ b/core/src/core_dll.cpp
+@@ -7197,6 +7197,7 @@ public:
+         }
+         log(VISE_LOG_INFO,
+             "vise_core bootstrap started; version=" + bundle_version + "; root=" + path_to_utf8(root_path));
++        log(VISE_LOG_INFO, "[LMB local build] VISE 0.9.9 with DX12 overlay PR 458, 32 tick slots, 160 picture slots and iFruit paging (SDL3 Steam Controller)");
+         if (!log_opened) {
+             log(VISE_LOG_WARN,
+                 "vise.log could not be opened at '" + path_to_utf8(primary_log) +
+diff --git a/core/src/dx12_imgui_overlay.cpp b/core/src/dx12_imgui_overlay.cpp
+index bccca71..d9b1fd2 100644
+--- a/core/src/dx12_imgui_overlay.cpp
++++ b/core/src/dx12_imgui_overlay.cpp
+@@ -2221,7 +2221,8 @@ bool Dx12ImGuiOverlay::draw_image_resolved(const std::filesystem::path& target,
+     (void)r; (void)g; (void)b; (void)a;
+     return false;
+ #else
+-    if (!srv_heap_ || !device_ || !command_list_ || ImGui::GetCurrentContext() == nullptr)
++    if (!imgui_in_frame_ || !srv_heap_ || !device_ || !command_list_ ||
++        ImGui::GetCurrentContext() == nullptr)
+         return false;
+     if (!are_finite_floats({x, y, w, h, r, g, b, a}) || w <= 0.0f)
+         return false;
+@@ -3892,22 +3893,24 @@ HRESULT Dx12ImGuiOverlay::initialize_renderer(IDXGISwapChain3* swap_chain,
+         return hr;
+     }
+ 
+-    hr = device_->CreateCommandList(
+-        0u,
+-        D3D12_COMMAND_LIST_TYPE_DIRECT,
+-        frame_allocators_[0].Get(),
+-        nullptr,
+-        IID_PPV_ARGS(&command_list_));
+-    if (FAILED(hr)) {
+-        shutdown_renderer();
+-        return hr;
+-    }
+-
+-    hr = command_list_->Close();
+-    if (FAILED(hr)) {
+-        shutdown_renderer();
+-        return hr;
++    for (uint32_t i = 0u; i < frame_ring_size; ++i) {
++        hr = device_->CreateCommandList(
++            0u,
++            D3D12_COMMAND_LIST_TYPE_DIRECT,
++            frame_allocators_[i].Get(),
++            nullptr,
++            IID_PPV_ARGS(&frame_command_lists_[i]));
++        if (FAILED(hr)) {
++            shutdown_renderer();
++            return hr;
++        }
++        hr = frame_command_lists_[i]->Close();
++        if (FAILED(hr)) {
++            shutdown_renderer();
++            return hr;
++        }
+     }
++    command_list_ = frame_command_lists_[0];
+ 
+     hr = device_->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_));
+     if (FAILED(hr)) {
+@@ -3973,7 +3976,6 @@ HRESULT Dx12ImGuiOverlay::initialize_renderer(IDXGISwapChain3* swap_chain,
+     imgui_frame_fences_.fill(0u);
+     imgui_render_index_ = 0u;
+     next_fence_value_.store(0u, std::memory_order_release);
+-    command_list_fence_ = 0u;
+     buffers_need_recreate_ = false;
+ 
+     width_.store(desc1.Width, std::memory_order_relaxed);
+@@ -4768,37 +4770,24 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
+             ? static_cast<uint32_t>(imgui_render_index_ % imgui_frames_in_flight_)
+             : 0u;
+     ID3D12CommandAllocator* allocator = frame_allocators_[imgui_slot].Get();
+-    if (allocator == nullptr)
++    ID3D12GraphicsCommandList* slot_cmd = frame_command_lists_[imgui_slot].Get();
++    if (allocator == nullptr || slot_cmd == nullptr)
+         return E_UNEXPECTED;
+ 
+     // Never make Present wait for work queued behind a game's loading fence.
+-    // Decoupled 8-slot allocator/ImGui ring prevents frame-drop flickering when
+-    // frame generation (e.g. AMD FSR FG) queues deeper than swapchain BufferCount.
++    // Decoupled 8-slot allocator/command-list/ImGui ring prevents frame-drop
++    // flickering when frame generation (e.g. AMD FSR FG / MFG) queues deeper
++    // than swapchain BufferCount.
+     const auto completed = fence_->GetCompletedValue();
+     if (completed == (std::numeric_limits<UINT64>::max)())
+         return DXGI_ERROR_DEVICE_REMOVED;
+-    if (!overlay_command_list_is_reusable(completed, command_list_fence_)) {
++    if (!overlay_command_list_is_reusable(completed, imgui_frame_fences_[imgui_slot])) {
+         note_overlay_log_once(
+             list_busy_noted_,
+             "VISE: skipped an overlay draw because the previous command list is still "
+             "on the GPU (Present/Present1 or a frame-gen present overlapped)");
+         return S_FALSE;
+     }
+-    if (completed < imgui_frame_fences_[imgui_slot])
+-        return S_FALSE;
+-
+-    for (auto& item : images_) {
+-        if (item.second.upload && completed >= item.second.upload_fence)
+-            item.second.upload.Reset();
+-    }
+-
+-    HRESULT hr = allocator->Reset();
+-    if (FAILED(hr))
+-        return hr;
+-
+-    hr = command_list_->Reset(allocator, nullptr);
+-    if (FAILED(hr))
+-        return hr;
+ 
+     ID3D12Resource* back_buffer = slot.render_target.Get();
+ 
+@@ -4816,6 +4805,39 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
+     const DXGI_FORMAT imgui_format =
+         hdr ? DXGI_FORMAT_R8G8B8A8_UNORM : rtv_format_;
+ 
++    // Backend rebinding (RTV format change) tears down shared ImGui DX12
++    // resources, and custom font rebuilds require all prior overlay draws to
++    // have drained before recreating the font atlas. Skip submitting new work
++    // until the latest submitted fence completes so both transitions are safe
++    // and cannot be starved by back-to-back per-slot submissions.
++    bool fonts_pending = false;
++    {
++        std::lock_guard<std::mutex> lock(font_mutex_);
++        fonts_pending = fonts_dirty_;
++    }
++    const bool requires_gpu_drain = (imgui_format != imgui_rtv_format_) || fonts_pending;
++    const UINT64 latest_submitted = next_fence_value_.load(std::memory_order_acquire);
++    const UINT64 required_fence = overlay_required_fence_for_frame(
++        imgui_frame_fences_[imgui_slot],
++        latest_submitted,
++        requires_gpu_drain);
++    if (!overlay_command_list_is_reusable(completed, required_fence))
++        return S_FALSE;
++
++    for (auto& item : images_) {
++        if (item.second.upload && completed >= item.second.upload_fence)
++            item.second.upload.Reset();
++    }
++
++    HRESULT hr = allocator->Reset();
++    if (FAILED(hr))
++        return hr;
++
++    command_list_ = frame_command_lists_[imgui_slot];
++    hr = command_list_->Reset(allocator, nullptr);
++    if (FAILED(hr))
++        return hr;
++
+     {
+         CriticalSectionGuard imgui_guard(imgui_lock_);
+         ImGui::SetCurrentContext(imgui_ctx_);
+@@ -5042,7 +5064,6 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
+         return hr;
+ 
+     imgui_frame_fences_[imgui_slot] = signal_value;
+-    command_list_fence_ = signal_value;
+     ++imgui_render_index_;
+     frames_rendered_.fetch_add(1u, std::memory_order_relaxed);
+     return S_OK;
+@@ -5096,6 +5117,8 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
+ 
+     fence_.Reset();
+     command_list_.Reset();
++    for (auto& list : frame_command_lists_)
++        list.Reset();
+ 
+     for (auto& slot : buffers_) {
+         slot.render_target.Reset();
+@@ -5116,7 +5139,6 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
+     swap_chain_.Reset();
+ 
+     next_fence_value_.store(0u, std::memory_order_release);
+-    command_list_fence_ = 0u;
+     rtv_descriptor_size_ = 0u;
+     srv_descriptor_size_ = 0u;
+     srv_used_mask_.reset();
+@@ -5348,7 +5370,6 @@ void Dx12ImGuiOverlay::on_before_resize() noexcept
+     for (auto& slot : buffers_)
+         slot.render_target.Reset();
+     buffers_need_recreate_ = true;
+-    command_list_fence_ = 0u;
+     imgui_frame_fences_.fill(0u);
+ }
+ 
+diff --git a/core/src/game_ui.cpp b/core/src/game_ui.cpp
+index fab1b33..a2ebd56 100644
+--- a/core/src/game_ui.cpp
++++ b/core/src/game_ui.cpp
+@@ -35,6 +35,7 @@
+ #endif
+ #include <windows.h>
+ #include <wincodec.h>
++#include "phone_steam.hpp"
+ #if defined(_MSC_VER) && defined(_M_X64)
+ #include <intrin.h>
+ #endif
+@@ -687,6 +688,8 @@ constexpr uint32_t phone_event_select = 0xB841988Cu;
+ constexpr uint32_t phone_contact_call_hash = 0x6273D2EDu;
+ constexpr uint32_t phone_event_launch = 0xE15DE0A1u;
+ constexpr uint32_t phone_event_exit = 0xDE4D21CBu;
++constexpr uint32_t phone_event_back = 0xBB5C7348u;
++constexpr uint64_t phone_back_queue_ms = 90u;
+ 
+ // Map styles. Adding a blip names a style, which the title finds in its
+ // sorted table of 0x28-byte entries with the search below (the record at +8,
+@@ -5544,6 +5547,9 @@ void phone_accept_reset(GameUiRuntime& runtime) noexcept
+ {
+     std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+     runtime.phone_accept = {};
++    // Once the queue drains, even an immediate second Back is intentional.
++    std::lock_guard<std::mutex> lifecycle(runtime.phone_lifecycle_mutex);
++    runtime.phone_lifecycle.released_back_until = 0u;
+ }
+ 
+ struct PhoneStoreCall {
+@@ -5736,6 +5742,7 @@ void phone_lifecycle_clear_overlay_locked(GameUiRuntime::PhoneLifecycle& lc) noe
+     lc.overlay_active = false;
+     lc.overlay_token = 0u;
+     lc.overlay_label.fill('\0');
++    lc.overlay_back_seen_until = lc.released_back_until = 0u;
+ }
+ 
+ void phone_lifecycle_clear_focus_locked(GameUiRuntime::PhoneLifecycle& lc) noexcept
+@@ -5874,6 +5881,7 @@ void phone_lifecycle_set_focus(
+     lc.focused_app_id = app_id;
+     lc.focused_tile_id = tile_id;
+     lc.focused_slot = slot;
++    lc.overlay_back_seen_until = lc.released_back_until = 0u;
+     ++lc.home_change_generation;
+ }
+ 
+@@ -7124,6 +7132,36 @@ void phone_nav_hold(GameUiRuntime& runtime, uint64_t home, uint32_t app_id) noex
+     runtime.phone_nav_paused.store(true, std::memory_order_release);
+ }
+ 
++uint64_t phone_now_ms() noexcept;
++
++// A custom screen is drawn over Home. Its Back already goes to the app
++// through its input API. Letting TEMP_EXIT_SCREEN through as well dismisses
++// the underlying Home. Only a live, focused, non-clone tile may own Back.
++bool phone_overlay_takes_back(GameUiRuntime& runtime, uint64_t home) noexcept
++{
++    std::lock_guard<std::mutex> guard(runtime.phone_mutex);
++    std::lock_guard<std::mutex> lifecycle(runtime.phone_lifecycle_mutex);
++    auto& lc = runtime.phone_lifecycle;
++    const auto now = phone_now_ms();
++    const bool delayed = lc.released_back_until > now;
++    lc.released_back_until = 0u;
++    const uint32_t id = lc.focused_app_id;
++    if (runtime.phone_home.load(std::memory_order_acquire) != home ||
++        runtime.phone_fill_active.load(std::memory_order_acquire) ||
++        lc.focused_app_kind != VISE_GAMEUI_PHONE_FOCUS_VISE_APP || !id ||
++        lc.focused_tile_id != id || (lc.overlay_active ? lc.overlay_token != id : !delayed))
++        return false;
++    for (const auto& app : runtime.phone_apps) {
++        if (app.active && app.added && !app.locked && app.id == id && app.landed_clone_of == 0u) {
++            runtime.phone_accept = {};
++            if (lc.overlay_active)
++                lc.overlay_back_seen_until = now + phone_back_queue_ms;
++            return true;
++        }
++    }
++    return false;
++}
++
+ void phone_event_checked(void* user)
+ {
+     const auto& call = *static_cast<PhoneEventCall*>(user);
+@@ -7152,6 +7190,10 @@ void phone_event_checked(void* user)
+     std::memcpy(event, call.event, sizeof(event));
+     const uint32_t type = event[0];
+     const uint32_t parameter = event[2];
++    // The native and the script peek can both see the same copy. A Back
++    // already consumed here must not restore the focused tile on the second pass.
++    if (type == 0u && parameter == phone_event_exit)
++        return;
+     if (depth > 1) {
+         if (type == phone_event_select && parameter == phone_event_launch) {
+             const uint32_t ignored_type = 0u;
+@@ -7161,8 +7203,14 @@ void phone_event_checked(void* user)
+     }
+ 
+     uint8_t inputs = 0u;
+-    if (!phone_read(home + phone_field_enable_inputs, inputs) || inputs != 1u ||
+-        parameter == phone_event_exit) {
++    const bool accepts_input = phone_read(home + phone_field_enable_inputs, inputs) && inputs == 1u;
++    if (accepts_input && type == phone_event_back && parameter == phone_event_exit &&
++        phone_overlay_takes_back(runtime, home)) {
++        const uint32_t ignored_type = 0u;
++        std::memcpy(call.event, &ignored_type, sizeof(ignored_type));
++        return;
++    }
++    if (!accepts_input || parameter == phone_event_exit) {
+         phone_accept_reset(runtime);
+         restore_phone_focus(runtime, home);
+         return;
+@@ -8442,7 +8490,7 @@ struct PhoneNavCall {
+     GameUiRuntime& runtime;
+     uint64_t home;
+     int32_t slot;
+-    int direction;      // +1 Down, -1 Up
++    int direction;      // +/-1 vertical edge, +/-2 shoulder, +3 Right edge
+     bool turn;          // false: only whether a press there arms a turn
+     bool armed = false;
+     bool turned = false;
+@@ -8469,8 +8517,12 @@ void phone_nav_checked(void* user)
+     const uint32_t slot = static_cast<uint32_t>(call.slot);
+     const bool bottom_row = slot / phone_grid_columns == (grid.count - 1u) / phone_grid_columns;
+     const bool top_row = slot < phone_grid_columns;
+-    const bool next = call.direction > 0 && bottom_row && pages.page_index + 1u < pages.page_count;
+-    const bool previous = call.direction < 0 && top_row && pages.page_index > 0u;
++    const bool right_edge = (slot + 1u) % phone_grid_columns == 0u;
++    const bool next = pages.page_index + 1u < pages.page_count &&
++        ((call.direction == 1 && bottom_row) || call.direction == 2 ||
++         (call.direction == 3 && right_edge));
++    const bool previous = pages.page_index > 0u &&
++        ((call.direction == -1 && top_row) || call.direction == -2);
+     if (!next && !previous)
+         return;
+     call.armed = true;
+@@ -8478,7 +8530,7 @@ void phone_nav_checked(void* user)
+         return;
+     call.turned = phone_turn_page(runtime, call.home,
+                                   next ? pages.page_index + 1u : pages.page_index - 1u, 0u, false,
+-                                  call.slot);
++                                  call.direction == 3 ? 0 : call.slot);
+     if (!call.turned) {
+         runtime.phone_column_turn.store(0u, std::memory_order_release);
+         runtime.phone_nav.column_target = -1;
+@@ -8489,19 +8541,29 @@ void phone_nav_checked(void* user)
+ // leaning up or down past half way (more than sideways).
+ constexpr int phone_key_up = 0x26;   // VK_UP
+ constexpr int phone_key_down = 0x28; // VK_DOWN
++constexpr int phone_key_right = 0x27;
+ constexpr uint32_t phone_pad_dpad_up = 0x0001u;   // XINPUT_GAMEPAD_DPAD_UP
+ constexpr uint32_t phone_pad_dpad_down = 0x0002u; // XINPUT_GAMEPAD_DPAD_DOWN
++constexpr uint16_t phone_right = 0x0008u;
++constexpr uint16_t phone_lb = 0x0100u;
++constexpr uint16_t phone_rb = 0x0200u;
++constexpr uint16_t phone_other = 0x0004u;
+ constexpr int32_t phone_pad_stick_turn = 16384;
+ 
+-void phone_pad_directions(const GameUiPhonePad& pad, bool& up, bool& down) noexcept
++uint16_t phone_pad_directions(const GameUiPhonePad& pad) noexcept
+ {
+-    const uint32_t buttons = pad.buttons;
++    // Left and other buttons never turn pages, but cancel shoulder chords.
++    uint16_t keys = pad.buttons & 0x030Fu;
++    if ((pad.buttons & 0xFCF0u) != 0u)
++        keys |= phone_other;
+     const int32_t x = pad.stick_x;
+     const int32_t y = pad.stick_y;
+     const bool upright = (y < 0 ? -y : y) > (x < 0 ? -x : x);
+-    up = up || (buttons & phone_pad_dpad_up) != 0u || (upright && y >= phone_pad_stick_turn);
+-    down = down || (buttons & phone_pad_dpad_down) != 0u ||
+-           (upright && y <= -phone_pad_stick_turn);
++    if (upright && y >= phone_pad_stick_turn) keys |= phone_pad_dpad_up;
++    if (upright && y <= -phone_pad_stick_turn) keys |= phone_pad_dpad_down;
++    if (!upright && x >= phone_pad_stick_turn) keys |= phone_right;
++    if (!upright && x <= -phone_pad_stick_turn) keys |= phone_other;
++    return keys;
+ }
+ 
+ #ifdef _WIN32
+@@ -8588,12 +8650,16 @@ bool phone_game_input_pad(GameUiRuntime& runtime, GameUiPhonePad& out) noexcept
+     vise::core::GameInputPadState raw{};
+     if (!vise::core::read_game_input_pad(runtime.image_base, raw) || !raw.connected)
+         return false;
+-    // GameInputGamepadButtons: DPadUp 0x40, DPadDown 0x80.
++    // Normalize the GameInput D-pad and shoulders to the XInput bits above.
+     uint16_t buttons = 0u;
+     if ((raw.buttons & 0x0040u) != 0u)
+         buttons |= phone_pad_dpad_up;
+     if ((raw.buttons & 0x0080u) != 0u)
+         buttons |= phone_pad_dpad_down;
++    if ((raw.buttons & 0x0200u) != 0u) buttons |= phone_right;
++    if ((raw.buttons & 0x0400u) != 0u) buttons |= phone_lb;
++    if ((raw.buttons & 0x0800u) != 0u) buttons |= phone_rb;
++    if ((raw.buttons & ~0x0EC0u) != 0u) buttons |= phone_other;
+     const auto stick = [](float value) noexcept -> int16_t {
+         if (!std::isfinite(value))
+             return 0;
+@@ -8643,25 +8709,25 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
+         slot = runtime.phone_lifecycle.focused_slot;
+         overlay = runtime.phone_lifecycle.overlay_active;
+     }
+-    bool down = false;
+-    bool up = false;
+-    uint8_t active_pad = 0u; // 1 XInput, 2 GameInput: a source change cancels an armed turn
++    uint16_t keys = 0u;
++    uint8_t active_pad = 0u; // 1 XInput, 2 GameInput, 3 SDL Steam Controller
+     // Phone closed and no turn in flight: skip GetForegroundWindow / GetAsyncKeyState.
+     if (!scripted && home == 0u && nav.home == 0u && !overlay && slot < 0 && nav.focus_wait == 0u &&
+         nav.armed == 0 && nav.release_ticks == 0u && nav.column_target < 0) {
+-        nav.down_held = false;
+-        nav.up_held = false;
++        nav.held = 0u;
++        nav.chord = false;
+         nav.last_slot = slot;
+         return;
+     }
+     if (scripted) {
+         if (key_source) {
+-            down = key_source(phone_key_down);
+-            up = key_source(phone_key_up);
++            if (key_source(phone_key_down)) keys |= phone_pad_dpad_down;
++            if (key_source(phone_key_up)) keys |= phone_pad_dpad_up;
++            if (key_source(phone_key_right)) keys |= phone_right;
+         }
+         GameUiPhonePad pad{};
+         if (pad_source && pad_source(pad))
+-            phone_pad_directions(pad, up, down);
++            keys |= phone_pad_directions(pad);
+     } else {
+ #ifdef _WIN32
+         bool in_front = true;
+@@ -8672,17 +8738,24 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
+                        pid == GetCurrentProcessId();
+         }
+         if (in_front) {
+-            down = (key_state(phone_key_down) & 0x8000) != 0;
+-            up = (key_state(phone_key_up) & 0x8000) != 0;
++            if (key_state(phone_key_down) & 0x8000) keys |= phone_pad_dpad_down;
++            if (key_state(phone_key_up) & 0x8000) keys |= phone_pad_dpad_up;
++            if (key_state(phone_key_right) & 0x8000) keys |= phone_right;
+             GameUiPhonePad pad{};
+             if (home != 0u && phone_pages_to_turn(runtime)) {
+-                if (phone_xinput_pad(pad))
++                if (phone_steam::sample(pad.buttons, pad.stick_x, pad.stick_y))
++                    active_pad = 3u;
++                else if (phone_xinput_pad(pad))
+                     active_pad = 1u;
+                 else if (phone_game_input_pad(runtime, pad))
+                     active_pad = 2u;
+                 if (active_pad != 0u)
+-                    phone_pad_directions(pad, up, down);
++                    keys |= phone_pad_directions(pad);
+             }
++        } else {
++            // Losing the foreground is not a release.
++            nav.armed = 0;
++            nav.release_ticks = 0u;
+         }
+ #endif
+     }
+@@ -8693,10 +8766,12 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
+         nav.armed = 0;
+         nav.release_ticks = 0u;
+     }
+-    const bool down_edge = down && !nav.down_held;
+-    const bool up_edge = up && !nav.up_held;
+-    nav.down_held = down;
+-    nav.up_held = up;
++    // Consume the whole chord even when its keys are released one at a time.
++    if (!keys) nav.chord = false;
++    if ((keys & (keys - 1u)) != 0u || (keys && nav.held && nav.held != keys))
++        nav.chord = true;
++    const bool edge = keys != 0u && nav.held == 0u;
++    nav.held = keys;
+     const int32_t before = nav.last_slot;
+     nav.last_slot = slot;
+     if (home != nav.home) {
+@@ -8766,16 +8841,20 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
+ 
+     phone_column_tick(runtime);
+ 
+-    if (blocked || phone_now_ms() < nav.quiet_until) {
++    if (blocked || nav.chord || phone_now_ms() < nav.quiet_until) {
+         nav.armed = 0;
++        nav.release_ticks = 0u;
+         return;
+     }
+     // A press where the page turns arms the turn.
+-    if (down_edge || up_edge) {
++    if (edge) {
+         nav.armed = 0;
+-        if (before < 0)
++        const int direction = keys == phone_rb ? 2 : keys == phone_lb ? -2 :
++            keys == phone_right ? 3 : keys == phone_pad_dpad_up ? -1 :
++            keys == phone_pad_dpad_down ? 1 : 0;
++        if (!direction || before < 0)
+             return;
+-        PhoneNavCall call{runtime, home, before, down_edge ? 1 : -1, false};
++        PhoneNavCall call{runtime, home, before, direction, false};
+         if (invoke_guarded(phone_nav_checked, &call).faulted) {
+             disable_phone(runtime, "game ui phone: a page turn faulted");
+             return;
+@@ -8789,21 +8868,24 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
+     }
+     if (nav.armed == 0)
+         return;
+-    // The focus moved while the key was down, or since it came up: no turn.
+-    if (slot != nav.armed_slot) {
++    // Right can already have advanced the native view from column 4 to the
++    // following row. Keep the pre-press edge as our anchor in that case.
++    const bool row_wrap = nav.armed == 3 && (slot == nav.armed_slot + 1 ||
++        (slot == 0 && nav.armed_slot == static_cast<int32_t>(phone_grid_columns * 4u - 1u)));
++    if (slot != nav.armed_slot && !row_wrap) {
+         nav.armed = 0;
+         return;
+     }
+     // The page turns a few ticks after the key comes up: the view can still
+     // take a repeat of the key from the frame it came up in, and on the old
+     // page's edge row that moves nothing.
+-    if (nav.armed > 0 ? down : up) {
++    if (keys != 0u) {
+         nav.release_ticks = 0u;
+         return;
+     }
+     if (++nav.release_ticks < phone_turn_release_ticks)
+         return;
+-    PhoneNavCall call{runtime, home, slot, nav.armed, true};
++    PhoneNavCall call{runtime, home, nav.armed_slot, nav.armed, true};
+     nav.armed = 0;
+     nav.release_ticks = 0u;
+     if (invoke_guarded(phone_nav_checked, &call).faulted) {
+@@ -12985,8 +13067,10 @@ vise_status_t VISE_CALL api_phone_overlay_set(
+             return VISE_OK;
+         // A new claim (not a new label for the one up) covers the holds that
+         // launches made so far; one made while it is up outlasts its release.
+-        if (!lc.overlay_active || lc.overlay_token != token)
++        if (!lc.overlay_active || lc.overlay_token != token) {
+             lc.overlay_hold_serial = runtime->phone_nav_hold_serial.load(std::memory_order_acquire);
++            lc.overlay_back_seen_until = lc.released_back_until = 0u;
++        }
+         lc.overlay_active = true;
+         lc.overlay_token = token;
+         lc.overlay_label = next_label;
+@@ -13013,7 +13097,16 @@ vise_status_t VISE_CALL api_phone_overlay_set(
+     if (token != 0u && lc.overlay_token != token)
+         return VISE_ERR_NOT_FOUND;
+     const uint64_t claimed_at = lc.overlay_hold_serial;
++    const auto now = phone_now_ms();
++    // If the script polled its pad first, one Back may still be in transit.
++    // Never arm this for a forced release, another tile, or a Back already seen.
++    const bool owes_back = token != 0u && lc.focused_app_id == token &&
++                           lc.focused_tile_id == token &&
++                           lc.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_VISE_APP &&
++                           lc.overlay_back_seen_until <= now;
+     phone_lifecycle_clear_overlay_locked(lc);
++    if (owes_back)
++        lc.released_back_until = now + phone_back_queue_ms;
+     ++lc.home_change_generation;
+     guard.unlock();
+     // The app's screen over the home is gone: the page turns a launch held
+diff --git a/core/src/phone_steam.hpp b/core/src/phone_steam.hpp
+new file mode 100644
+index 0000000..069a9f0
+--- /dev/null
++++ b/core/src/phone_steam.hpp
+@@ -0,0 +1,77 @@
++#pragma once
++
++#include <windows.h>
++#include <cstdint>
++#include <cstring>
++
++namespace vise::core::phone_steam {
++template<typename Fn>
++Fn resolve(HMODULE module, const char* symbol) noexcept
++{
++    const auto address = GetProcAddress(module, symbol);
++    Fn fn = nullptr;
++    static_assert(sizeof(fn) == sizeof(address));
++    std::memcpy(&fn, &address, sizeof(fn));
++    return fn;
++}
++
++// Borrow only an already open Steam Controller from the host. SDL remains
++// responsible for events, device lifetime and its own gamepad mapping.
++inline bool sample(uint16_t& buttons, int16_t& x, int16_t& y) noexcept
++{
++    const HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
++    if (!sdl)
++        return false;
++    using Pad = void*;
++    static const auto init = resolve<uint32_t (*)(uint32_t)>(sdl, "SDL_WasInit");
++    static const auto lock = resolve<void (*)()>(sdl, "SDL_LockJoysticks");
++    static const auto unlock = resolve<void (*)()>(sdl, "SDL_UnlockJoysticks");
++    static const auto list = resolve<uint32_t* (*)(int*)>(sdl, "SDL_GetGamepads");
++    static const auto lookup = resolve<Pad (*)(uint32_t)>(sdl, "SDL_GetGamepadFromID");
++    static const auto name = resolve<const char* (*)(Pad)>(sdl, "SDL_GetGamepadName");
++    static const auto vendor = resolve<uint16_t (*)(Pad)>(sdl, "SDL_GetGamepadVendor");
++    static const auto button = resolve<bool (*)(Pad, int)>(sdl, "SDL_GetGamepadButton");
++    static const auto axis = resolve<int16_t (*)(Pad, int)>(sdl, "SDL_GetGamepadAxis");
++    static const auto release = resolve<void (*)(void*)>(sdl, "SDL_free");
++    if (!init || !lock || !unlock || !list || !lookup || !name || !vendor ||
++        !button || !axis || !release || !(init(0x2000u) & 0x2000u))
++        return false;
++
++    static uint32_t current = 0u; // game thread only
++    lock();
++    Pad pad = current ? lookup(current) : nullptr;
++    if (!pad) {
++        current = 0u;
++        int count = 0;
++        auto* ids = list(&count);
++        for (int i = 0; ids && i < count; ++i) {
++            Pad candidate = lookup(ids[i]);
++            if (!candidate)
++                continue;
++            const char* label = name(candidate);
++            if (vendor(candidate) != 0x28deu && !(label && std::strstr(label, "Steam Controller")))
++                continue;
++            current = ids[i];
++            pad = candidate;
++            break;
++        }
++        if (ids)
++            release(ids);
++    }
++    if (pad) {
++        // SDL3 LB, RB, up, down, left, right to XInput bits. Other buttons
++        // cancel a pending shoulder turn, as they do for native controllers.
++        constexpr uint16_t bits[] = {0x0100, 0x0200, 1, 2, 4, 8};
++        buttons = 0;
++        for (int i = 0; i < 6; ++i)
++            if (button(pad, i + 9)) buttons |= bits[i];
++        for (int i = 0; i < 9; ++i)
++            if (button(pad, i)) buttons |= 0x1000u;
++        x = axis(pad, 0);
++        const int vertical = axis(pad, 1);
++        y = static_cast<int16_t>(vertical == -32768 ? 32767 : -vertical);
++    }
++    unlock();
++    return pad != nullptr;
++}
++} // namespace vise::core::phone_steam
+diff --git a/hosts/test-host/dx12_imgui_overlay_tests.cpp b/hosts/test-host/dx12_imgui_overlay_tests.cpp
+index 7c2877e..9034853 100644
+--- a/hosts/test-host/dx12_imgui_overlay_tests.cpp
++++ b/hosts/test-host/dx12_imgui_overlay_tests.cpp
+@@ -688,6 +688,7 @@ int test_swapchain_edge_policy()
+     using vise::core::classify_overlay_queue_sighting;
+     using vise::core::classify_overlay_queue_update;
+     using vise::core::overlay_command_list_is_reusable;
++    using vise::core::overlay_required_fence_for_frame;
+     using vise::core::same_swap_chain_identity;
+ 
+     const int direct = 0;
+@@ -721,6 +722,19 @@ int test_swapchain_edge_policy()
+         overlay_command_list_is_reusable(3u, 4u))
+         return fail("the overlay command list must stay untouched while its fence is in flight");
+ 
++    // Ordinary frames only gate on the selected ring slot's fence (even when a
++    // newer submission on another slot is still in flight); backend-wide
++    // transitions (RTV format rebind / font rebuild) must drain the latest
++    // submitted fence first.
++    if (overlay_required_fence_for_frame(0u, 5u, false) != 0u ||
++        !overlay_command_list_is_reusable(4u, overlay_required_fence_for_frame(0u, 5u, false)) ||
++        overlay_required_fence_for_frame(0u, 5u, true) != 5u ||
++        overlay_command_list_is_reusable(4u, overlay_required_fence_for_frame(0u, 5u, true)) ||
++        !overlay_command_list_is_reusable(5u, overlay_required_fence_for_frame(0u, 5u, true))) {
++        return fail("overlay frame fence gating must keep per-slot reuse on normal frames "
++                    "and require full GPU drain on backend transitions");
++    }
++
+     int bound_marker = 0;
+     int incoming_marker = 0;
+     if (!same_swap_chain_identity(&bound_marker, &bound_marker, nullptr, nullptr) ||
+@@ -1287,6 +1301,122 @@ int run()
+         }
+     }
+ 
++    // Outside an active ImGui frame, image draws must be rejected cleanly
++    // rather than recording texture uploads onto a closed command list.
++    if (overlay.draw_image_texture("vise-menu-preview.png", 0.0f, 0.0f, 32.0f, 32.0f,
++                                   1.0f, 1.0f, 1.0f, 1.0f))
++        return fail("draw_image_texture succeeded outside an active ImGui frame");
++
++    // Regression test for frame-gen / overlapping-Present UI flicker:
++    // Stall the WARP direct queue behind an unsignaled fence so submitted
++    // overlay command lists remain in flight on the GPU, then issue back-to-back
++    // Presents. Per-slot command lists across the 8-slot ring must keep
++    // rendering without skipping frames while earlier slots are in flight.
++    {
++        ComPtr<ID3D12Fence> blocker_fence;
++        hr = dx12.device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&blocker_fence));
++        if (FAILED(hr))
++            return fail_hr("CreateFence (overlap blocker)", hr);
++        struct BlockerReleaseGuard {
++            ID3D12Fence* fence = nullptr;
++            UINT64 release_value = 0u;
++            ~BlockerReleaseGuard()
++            {
++                if (fence != nullptr)
++                    (void)fence->Signal(release_value);
++            }
++        } release_blocker{blocker_fence.Get(), 2u};
++
++        hr = dx12.wait_for_gpu();
++        if (FAILED(hr))
++            return fail_hr("wait_for_gpu before overlapping-present regression test", hr);
++
++        hr = dx12.command_queue->Wait(blocker_fence.Get(), 1u);
++        if (FAILED(hr))
++            return fail_hr("ID3D12CommandQueue::Wait (overlap blocker)", hr);
++
++        const uint64_t frames_before_overlap = overlay.stats().frames_rendered;
++        // Issue kBufferCount back-to-back Presents while the queue is stalled
++        // behind blocker_fence=1. A single shared command list gated by one
++        // global fence would skip the second Present and cause HUD flicker.
++        for (UINT i = 0u; i < kBufferCount; ++i) {
++            hr = dx12.swap_chain->Present(0u, 0u);
++            if (FAILED(hr))
++                return fail_hr("Present (overlapping in-flight frame)", hr);
++        }
++        const Dx12ImGuiStats overlap_stats = overlay.stats();
++        if (overlap_stats.frames_rendered != frames_before_overlap + kBufferCount ||
++            FAILED(overlap_stats.last_hr)) {
++            return fail("overlapping Presents while a prior overlay draw is in flight "
++                        "skipped frames (UI flicker regression)");
++        }
++
++        hr = blocker_fence->Signal(1u);
++        if (FAILED(hr))
++            return fail_hr("ID3D12Fence::Signal (overlap blocker release)", hr);
++        hr = dx12.wait_for_gpu();
++        if (FAILED(hr))
++            return fail_hr("wait_for_gpu after overlapping-present regression test", hr);
++        if (const int rc = verify_device_healthy(dx12.device.Get(), "overlapping presents"); rc != 0)
++            return rc;
++
++        // Pending custom font rebuilds must still drain all in-flight overlay
++        // submissions instead of letting per-slot draws starve rebuild_custom_fonts().
++        if (state.font_available) {
++            hr = dx12.command_queue->Wait(blocker_fence.Get(), 2u);
++            if (FAILED(hr))
++                return fail_hr("ID3D12CommandQueue::Wait (font drain blocker)", hr);
++
++            const uint64_t frames_before_font = overlay.stats().frames_rendered;
++            hr = dx12.swap_chain->Present(0u, 0u);
++            if (FAILED(hr))
++                return fail_hr("Present (in-flight before pending font rebuild)", hr);
++            if (overlay.stats().frames_rendered != frames_before_font + 1u)
++                return fail("expected in-flight frame before font rebuild to render");
++
++            const uint32_t drain_font_id = overlay.load_font("fonts/custom.ttf", 22.0f);
++            if (drain_font_id == 0u)
++                return fail("load_font failed during font-drain regression test");
++
++            // While the prior submission is still blocked on the GPU, the next
++            // Present must skip submitting new work so the GPU can drain.
++            hr = dx12.swap_chain->Present(0u, 0u);
++            if (FAILED(hr))
++                return fail_hr("Present (skipped while draining for font rebuild)", hr);
++            if (overlay.stats().frames_rendered != frames_before_font + 1u) {
++                return fail("overlay submitted a new frame while draining GPU for a pending "
++                            "font rebuild");
++            }
++
++            hr = blocker_fence->Signal(2u);
++            release_blocker.fence = nullptr;
++            if (FAILED(hr))
++                return fail_hr("ID3D12Fence::Signal (font drain release)", hr);
++            hr = dx12.wait_for_gpu();
++            if (FAILED(hr))
++                return fail_hr("wait_for_gpu after font drain release", hr);
++
++            // Once drained, the next Present must rebuild the font atlas and resume rendering.
++            hr = dx12.swap_chain->Present(0u, 0u);
++            if (FAILED(hr))
++                return fail_hr("Present (resumed after font rebuild drain)", hr);
++            if (overlay.stats().frames_rendered != frames_before_font + 2u ||
++                overlay.custom_font(drain_font_id) == nullptr) {
++                return fail("font rebuild did not complete once in-flight overlay frames drained");
++            }
++            if (const int rc = verify_device_healthy(dx12.device.Get(), "font rebuild drain"); rc != 0)
++                return rc;
++        } else {
++            hr = blocker_fence->Signal(2u);
++            release_blocker.fence = nullptr;
++            if (FAILED(hr))
++                return fail_hr("ID3D12Fence::Signal (blocker cleanup)", hr);
++        }
++    }
++
++    const uint32_t c_callbacks_before_uninstall = state.c_render_callbacks;
++    const uint32_t cpp_callbacks_before_uninstall = state.cpp_render_callbacks;
++
+     // A key callback still running on another thread when the overlay tears
+     // down: uninstall must wait for it before the renderer goes. A WM_NCDESTROY
+     // unhook from inside the detour must not wait for its own call.
+@@ -1336,7 +1466,8 @@ int run()
+         return fail_hr("Present (post-uninstall)", hr);
+     if (const int rc = verify_device_healthy(dx12.device.Get(), "post-uninstall"); rc != 0)
+         return rc;
+-    if (state.c_render_callbacks != 3u || state.cpp_render_callbacks != 3u)
++    if (state.c_render_callbacks != c_callbacks_before_uninstall ||
++        state.cpp_render_callbacks != cpp_callbacks_before_uninstall)
+         return fail("overlay callbacks ran after uninstall()");
+ 
+     session.stop();
+diff --git a/hosts/test-host/game_ui_tests.cpp b/hosts/test-host/game_ui_tests.cpp
+index d0f8347..a57a618 100644
+--- a/hosts/test-host/game_ui_tests.cpp
++++ b/hosts/test-host/game_ui_tests.cpp
+@@ -1465,7 +1465,7 @@ bool test_picture_rgba()
+ 
+ // Every slot of the picture table takes a picture, the image hooks answer the
+ // last slot, and a release makes room for the next picture.
+-bool test_picture_table_holds_64()
++bool test_picture_table_holds_160()
+ {
+     reset_fake();
+     g_fake.replace_pictures = true;
+@@ -1477,15 +1477,19 @@ bool test_picture_table_holds_64()
+     std::memcpy(g_fake.store.data(), &vtable, sizeof(vtable));
+     const auto* api = make_game_ui_api(runtime);
+ 
+-    CHECK(runtime.pictures.size() == 64u);
++    CHECK(runtime.pictures.size() == 160u);
+     const std::array<uint8_t, 8> pixels{10, 20, 30, 255, 40, 50, 60, 255};
++    // Exercise the phone buffer ring after 95 TCG images and nine other slots.
++    const std::vector<uint8_t> frame(512u * 1024u * 4u, 255);
+     std::vector<uint64_t> keys;
+     for (std::size_t i = 0u; i < runtime.pictures.size(); ++i) {
+         const std::string name = "icon_" + std::to_string(i);
+-        const uint32_t height = i + 1u == runtime.pictures.size() ? 2u : 1u;
++        const bool phone = i >= 104u && i < 108u;
++        const uint32_t width = phone ? 512u : 1u;
++        const uint32_t height = phone ? 1024u : (i + 1u == runtime.pictures.size() ? 2u : 1u);
+         uint64_t key = 0u;
+-        CHECK(api->picture_rgba(api->ctx, name.c_str(), 1u, height, pixels.data(),
+-                                4u * height, &key) == VISE_OK);
++        CHECK(api->picture_rgba(api->ctx, name.c_str(), width, height, phone ? frame.data() : pixels.data(),
++                                4u * width * height, &key) == VISE_OK);
+         CHECK(key == game_ui_picture_key(name.c_str()) && runtime.pictures[i].key == key);
+         keys.push_back(key);
+     }
+@@ -6834,6 +6838,67 @@ bool test_phone_app_multipage()
+     CHECK(focus_tile(14u, all_ids[18]));
+     pad_press(0u, 0, -20000); // the stick down: page 3
+     CHECK(shows_page(20u, 12u));
++    // Side paging is for the home only. Keep the last page bounded.
++    CHECK(focus_tile(7u, all_ids[27]));
++    pad_press(0x0200u, 0, 0);
++    pad_press(0x0008u, 0, 0);
++    CHECK(shows_page(20u, 12u));
++    pad_press(0x0100u, 0, 0); // LB away from the top row
++    CHECK(shows_page(4u, 16u));
++    CHECK(focus_tile(6u, all_ids[10]));
++    pad_press(0x0008u, 0, 0); // interior Right
++    CHECK(shows_page(4u, 16u));
++    CHECK(focus_tile(7u, all_ids[11]));
++    for (uint16_t combo : std::array<uint16_t, 6>{0x0208, 0x0202, 0x0204, 0x0108, 0x0102, 0x0300}) {
++        pad_press(combo, 0, 0);
++        CHECK(shows_page(4u, 16u));
++    }
++    tick();
++    pad_now.buttons = 0x0200u; tick();
++    pad_now.buttons = 0x0208u; tick();
++    pad_now.buttons = 0x0008u; tick();
++    pad_now.buttons = 0u;
++    for (int i = 0; i < release_ticks; ++i) tick();
++    CHECK(shows_page(4u, 16u));
++    CHECK(api->phone_overlay_set(api->ctx, ids[0], 1, "Sixify") == VISE_OK);
++    pad_press(0x0100u, 0, 0);
++    pad_press(0x0200u, 0, 0);
++    pad_press(0x0008u, 0, 0);
++    CHECK(shows_page(4u, 16u));
++    CHECK(api->phone_overlay_set(api->ctx, ids[0], 0, nullptr) == VISE_OK);
++    tick();
++    pad_now.buttons = 0x0008u; tick();
++    CHECK(focus_tile(8u, all_ids[12])); // native wrap to next row
++    pad_now.buttons = 0u;
++    for (int i = 0; i < release_ticks; ++i) tick();
++    CHECK(shows_page(20u, 12u));
++    CHECK(focus_tile(1u, all_ids[21]));
++    pad_press(0x0100u, 0, 0);
++    CHECK(shows_page(4u, 16u));
++    CHECK(focus_tile(9u, all_ids[13]));
++    pad_press(0x0100u, 0, 0);
++    CHECK(tile_id(0u) == 0x1000u);
++    CHECK(focus_stock(3u, 0x1003u));
++    pad_press(0x0100u, 0, 0);
++    CHECK(tile_id(0u) == 0x1000u);
++    tick();
++    pad_now.buttons = 0x0200u;
++    for (int i = 0; i < 30; ++i) tick();
++    CHECK(tile_id(0u) == 0x1000u);
++    pad_now.buttons = 0u;
++    for (int i = 0; i < release_ticks + 5; ++i) tick();
++    CHECK(shows_page(4u, 16u)); // one RB press, one page
++    CHECK(focus_tile(3u, all_ids[7]));
++    press(0x27); // keyboard Right
++    CHECK(shows_page(20u, 12u));
++    for (uint32_t edge : {3u, 7u, 11u, 15u}) {
++        CHECK(focus_tile(1u, all_ids[21]));
++        pad_press(0x0100u, 0, 0);
++        CHECK(shows_page(4u, 16u));
++        CHECK(focus_tile(edge, all_ids[4u + edge]));
++        pad_press(0x0008u, 0, 0);
++        CHECK(shows_page(20u, 12u));
++    }
+     game_ui_set_phone_pad_source(nullptr);
+ 
+     // A dot the script puts on a stock app's item while a later page borrows
+@@ -9362,9 +9427,65 @@ bool test_phone_lifecycle_and_overlay_interop()
+     CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.native_overlay_busy == 0u);
+     g_fake.thread_ok = true;
+ 
++    // Only the focused custom app's own overlay may consume Home's Back.
++    const auto focus_ours = [&]() {
++        uint32_t record[6] = {0x984750E7u, 2u, app_id};
++        return game_ui_phone_event_peek(channel, record) == 1u && record[0] == 0u;
++    };
++    const auto back_event = [&](bool consumed) {
++        uint32_t record[6] = {0xBB5C7348u, 0u, 0xDE4D21CBu};
++        return game_ui_phone_event_peek(channel, record) == 1u &&
++               record[0] == (consumed ? 0u : 0xBB5C7348u);
++    };
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 1, "Flashlight") == VISE_OK);
++    uint32_t other[6] = {0xBB5C7348u, 0u, 0x728E4B44u};
++    CHECK(game_ui_phone_event_peek(channel, other) == 1u && other[0] == 0xBB5C7348u);
++    uint32_t owned[6] = {0xBB5C7348u, 0u, 0xDE4D21CBu};
++    CHECK(game_ui_phone_event_peek(42u, owned) == 1u && owned[0] == 0xBB5C7348u);
++    CHECK(game_ui_phone_event_peek(channel, owned) == 1u && owned[0] == 0u);
++    CHECK(game_ui_phone_event_peek(channel, owned) == 1u && owned[0] == 0u); // same copy
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
++    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
++    CHECK(state.home_active && !state.native_overlay_busy && state.focused_app_id == app_id &&
++          state.focused_slot == 2 && state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_VISE_APP);
++    CHECK(back_event(false)); // a second press after an already-consumed Back
++
++    // App saw the pad before the game's queue. Eat one pending Back, not two.
++    CHECK(focus_ours());
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 1, "Digamma") == VISE_OK);
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
++    CHECK(back_event(true));
++    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.focused_app_id == app_id);
++    CHECK(back_event(false));
++
++    // No pending press: draining the queue immediately restores ordinary Back.
++    CHECK(focus_ours());
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 1, "Netsix") == VISE_OK);
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
++    const auto no_peek = +[](uint32_t, void*) -> uint8_t { return 0u; };
++    game_ui_phone_event_original().store(reinterpret_cast<void*>(no_peek));
++    CHECK(game_ui_phone_event_peek(channel, owned) == 0u);
++    game_ui_phone_event_original().store(reinterpret_cast<void*>(peek));
++    CHECK(back_event(false));
++
++    // A foreign token, a stock tile, or another focus cannot redirect Back.
++    CHECK(focus_ours());
++    CHECK(api->phone_overlay_set(api->ctx, pandamart_token, 1, "Other") == VISE_OK);
++    CHECK(back_event(false));
++    CHECK(api->phone_overlay_set(api->ctx, pandamart_token, 0, nullptr) == VISE_OK);
++    CHECK(game_ui_phone_event_peek(channel, focus_stock) == 1u);
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 1, "Not focused") == VISE_OK);
++    CHECK(back_event(false));
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
++    CHECK(focus_ours());
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 1, "Flashlight") == VISE_OK);
++    CHECK(api->phone_overlay_set(api->ctx, app_id, 0, nullptr) == VISE_OK);
++    CHECK(game_ui_phone_event_peek(channel, focus_stock) == 1u);
++    CHECK(focus_ours());
++
+     // Back/exit event clears focus back to NONE.
+     uint32_t back[6] = {0xBB5C7348u, 0u, 0xDE4D21CBu};
+-    CHECK(game_ui_phone_event_peek(channel, back) == 1u);
++    CHECK(game_ui_phone_event_peek(channel, back) == 1u && back[0] == 0xBB5C7348u);
+     CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+     CHECK(state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_NONE &&
+           state.focused_app_id == 0u && state.focused_slot == -1);
+@@ -12710,7 +12831,7 @@ int main()
+         !test_choice_and_stubs() || !test_raw_types() || !test_choice_answers() ||
+         !test_notice_table_reuses_oldest() ||
+         !test_group_prompts() || !test_picture_key() || !test_picture_gate() || !test_picture_rgba() ||
+-        !test_picture_table_holds_64() ||
++        !test_picture_table_holds_160() ||
+ #ifdef _WIN32
+         !test_picture_insertion() || !test_atlas_one_build_per_session() ||
+         !test_atlas_waits_when_the_overlay_cannot_keep_it() ||

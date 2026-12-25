@@ -2,9 +2,9 @@
 
 Play your own cartridges on a handheld inside the game. This Windows port of [StrawberryEggRoll’s Game DeVIce](https://github.com/StrawberryEggRoll/Game-DeVIce) supports VODKA 0.9.2 and LMB 0.8.1 with VISE on game build 1.0.2.1.
 
-**[Download the Windows installer · 0.5.1-r14.1](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r14.1/Game-DeVIce-0.5.1-r14.1-Setup.exe)** · [Release notes, ZIPs and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r14.1) · [Installation, controls and saves](WINDOWS.md)
+**[Download the Windows installer · 0.5.1-r15](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15/Game-DeVIce-0.5.1-r15-Setup.exe)** · [Release notes, ZIPs and checksums](https://github.com/Bentley734/Game-DeVIce/releases/tag/v0.5.1-r15) · [Installation, controls and saves](WINDOWS.md)
 
-**Seeing a mismatched rim on LMB?** Run setup r14.1 with **Full 3D model** selected. On **Review**, check **Apply LMB shell fix (32 slots)** and choose **Repair** if you already have r14. [Check compatibility and learn how to undo the fix](WINDOWS.md#lmb-shell-fix).
+**Seeing a mismatched rim on LMB?** Run setup r15 with **Full 3D model** selected. On **Review**, check **Apply LMB shell fix (32 slots)** and choose **Update** for r14 or r14.1, or **Repair** for r15. [Check compatibility and learn how to undo the fix](WINDOWS.md#lmb-shell-fix).
 
 One plugin installs **Game Boy Color** for the in-hand 3D model and **Digamma** for [Bentley734’s original phone player](https://github.com/Bentley734/Digamma-PC). Use either app to play the same cartridge. Put the handheld away or leave Digamma before opening the other. In Digamma choose **Quick Resume** to pick up the shared checkpoint.
 
@@ -14,7 +14,9 @@ One plugin installs **Game Boy Color** for the in-hand 3D model and **Digamma** 
 
 The handheld includes [Urpo’s Game Boy Advance SP Slate](https://sketchfab.com/3d-models/game-boy-advance-sp-slate-d645f514b3e64e0ead8253e8b58b31c4) as **GBA Unhinged**. Open **Settings → Model** to switch between the Slate and the Game Boy Color in the full 3D view. The Slate uses the original graphite finish and a 3:2 LCD. See [NOTICE.txt](NOTICE.txt) for attribution and changes.
 
-Tap **L3** during play to toggle [GTA sticks](WINDOWS.md#digamma-controls). Walk and look around while playing with the D-pad. **Hold height** adjusts the Game Boy from its original position up to eye level. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons.
+Tap **L3** during play to toggle [GTA sticks](WINDOWS.md#digamma-controls). Walk and look around while playing with the D-pad. Turn on **L1/L2 as A/B** separately to use the left shoulder and trigger as cartridge buttons.
+
+In Settings, set **Height (off)** and **Height (on)** separately from Original to Eye level. With GTA sticks on, **Hold distance** ranges from 24 to 40 cm. Try 36 or 40 cm for more room while seated.
 
 Hold **R1 / RB** for 3× fast-forward. **R2 / RT** keeps GTA zoom while GTA sticks is on and plays cartridge R or Genesis Z when it is off. Use View, Create, Share or a touchpad click for **Select**.
 

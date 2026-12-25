@@ -1,6 +1,50 @@
 //! No game or host DLL. Only the mock address range below is readable.
 use super::{Host, World, phoneswap};
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+#[test]
+fn sticks_exposure_tracks_the_camera_and_restores_close_up_immediately() {
+    let mut exposure = super::ViewExposure::default();
+    let start = Instant::now();
+    let mut tick = |ms, free, light| exposure.update(free, light, start + Duration::from_millis(ms));
+    assert_eq!(tick(0, false, Some(0.1)), 0);
+    assert_eq!(tick(600, false, Some(60.)), 0);
+    assert_eq!(tick(610, true, Some(60.)), 10);
+    // Four times as much camera gain needs two stops of compensation.
+    for i in 1..=15 {
+        let shade = tick(610 + i * 100, true, Some(15.));
+        assert!((11..=16).contains(&shade));
+    }
+    assert_eq!(tick(2150, true, Some(15.)), 16);
+    assert_eq!(tick(2200, false, Some(15.)), 0);
+    // A quick menu visit must not take the gameplay exposure as a new reference.
+    assert_eq!(tick(2250, true, Some(15.)), 10);
+    for i in 1..=15 {
+        tick(2250 + i * 100, true, Some(0.01));
+    }
+    assert_eq!(tick(3800, true, Some(0.01)), 24);
+    assert_eq!(tick(3810, false, None), 0);
+}
+
+#[test]
+fn sticks_exposure_handles_direct_resume_and_missing_or_stale_readings() {
+    let mut exposure = super::ViewExposure::default();
+    let mut time = Instant::now();
+    for reading in [Some(25.), None, Some(f32::NAN), Some(0.), Some(f32::INFINITY)] {
+        time += Duration::from_secs(1);
+        assert_eq!(exposure.update(true, reading, time), 10);
+    }
+    assert_eq!(exposure.update(false, Some(25.), time), 0);
+    time += Duration::from_secs(1);
+    assert_eq!(exposure.update(false, Some(25.), time), 0);
+    for _ in 0..20 {
+        time += Duration::from_millis(100);
+        exposure.update(true, Some(100.), time);
+    }
+    assert_eq!(exposure.update(true, Some(100.), time), 6);
+    assert_eq!(exposure.update(false, None, time), 0);
+}
 
 const START: usize = 0x1000_0000;
 const PHONE: usize = START + 0x100;
@@ -131,6 +175,59 @@ fn shared_buffers_checks_each_lod_and_the_attached_screen() {
     assert_eq!(check(), Ok(true));
     put(SHAPE + 0x290 + 8, 0);
     assert!(check().unwrap_err().contains("part 0"));
+}
+
+#[test]
+fn gameplay_uses_one_close_up_light_per_frame_and_releases_the_camera() {
+    let _one = crate::emu::tests::alone();
+    const HELD: [u64; 2] = [5, 6];
+    #[derive(Default)]
+    struct Calls {
+        lamps: Vec<Vec<u64>>,
+        cameras: Vec<u64>,
+    }
+    thread_local! {
+        static CALLS: RefCell<Calls> = RefCell::new(Calls::default());
+    }
+    extern "C" fn invoke(
+        _: usize, hash: u64, args: *const u64, n: usize, out: *mut u64, len: usize,
+    ) -> i32 {
+        // SAFETY: Host::call lends these two slices for this call.
+        let args = unsafe { std::slice::from_raw_parts(args, n) };
+        let out = unsafe { std::slice::from_raw_parts_mut(out, len) };
+        CALLS.with_borrow_mut(|calls| {
+            match hash {
+                0x4F1E_D7B7_E766_0CD7 if n == 4 && len == 2 && args.starts_with(&HELD) => {
+                    out.copy_from_slice(&args[2..]);
+                }
+                0xD81D_29F4_6746_6460 | 0x89B0_28FB_EAC5_2BA8 => out[0] = 1,
+                0x1B6B_D1B0_CCD7_EE98 => calls.cameras.push(args[0]),
+                0xF206_D80B_2D26_1FB3 => calls.lamps.push(args.to_vec()),
+                _ => {}
+            }
+        });
+        1
+    }
+    let h = Host { invoke, ..host() };
+    let mut camera = crate::zoom::Zoom::default();
+    camera.free_look(&h, Some(HELD));
+    assert!(!camera.is_on());
+    camera.tick(&h, Some(HELD), 2.1, true);
+    assert!(camera.is_on());
+    for _ in 0..3 {
+        camera.free_look(&h, Some(HELD));
+        assert!(!camera.is_on());
+    }
+    camera.free_look(&h, None);
+    camera.tick(&h, Some(HELD), 2.1, true);
+    camera.stop(&h);
+    CALLS.with_borrow(|calls| {
+        assert_eq!(calls.cameras, [1, 0, 1, 0]);
+        assert_eq!(calls.lamps.len(), 6);
+        assert_eq!(calls.lamps[0].len(), 7);
+        assert!(calls.lamps[0][0] != 0 && calls.lamps[0][6] != 0);
+        assert!(calls.lamps.iter().all(|args| args == &calls.lamps[1]));
+    });
 }
 
 #[test]

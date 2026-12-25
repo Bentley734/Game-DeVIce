@@ -4,6 +4,7 @@
 use crate::{body::Pad, grip, phoneswap, zoom};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 pub static LENS_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static FULL_MODEL: AtomicBool = AtomicBool::new(false);
@@ -12,6 +13,7 @@ pub static FULL_MODEL: AtomicBool = AtomicBool::new(false);
 pub static SLATE_REQUESTED: AtomicBool = AtomicBool::new(false);
 pub static SLATE_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static SHELL_SHADE: AtomicU8 = AtomicU8::new(0);
+pub static LCD_SHADE: AtomicU8 = AtomicU8::new(0);
 pub static KEYS: AtomicU16 = AtomicU16::new(0);
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
 pub static PAD: AtomicUsize = AtomicUsize::new(0);
@@ -150,12 +152,52 @@ enum Stage {
     Waiting,
 }
 
+// The gameplay camera meters a wider scene. Compensate the LCD separately
+// from the shell's existing day/night shading and the user's brightness setting.
+#[derive(Default)]
+struct ViewExposure {
+    close_since: Option<Instant>,
+    reference: Option<f32>,
+    last_free: Option<Instant>,
+    stops: f32,
+}
+
+impl ViewExposure {
+    // Output is a reduction in eighth-stops, zero for the scripted view.
+    fn update(&mut self, free: bool, reading: Option<f32>, now: Instant) -> u8 {
+        let light = reading.filter(|v| v.is_finite() && *v > 0.);
+        if !free {
+            self.last_free = None;
+            // Ignore adaptation just after a cut, including quick menu visits.
+            if now.duration_since(*self.close_since.get_or_insert(now)) >= Duration::from_millis(500) {
+                self.reference = light;
+            }
+            return 0;
+        }
+        self.close_since = None;
+        // Start with a modest cut even when resuming directly into GTA sticks.
+        // A lower metered light means greater amplification by the game.
+        const DEFAULT: f32 = 1.25;
+        let target = self.reference.zip(light).map_or(DEFAULT, |(close, live)| {
+            (close.log2() - live.log2()).clamp(0.75, 3.)
+        });
+        self.stops = if let Some(last) = self.last_free.replace(now) {
+            let dt = now.duration_since(last).as_secs_f32().min(0.1);
+            self.stops + (target - self.stops) * (1. - (-dt / 0.18).exp())
+        } else {
+            DEFAULT
+        };
+        (self.stops * 8.).round() as u8
+    }
+}
+
 #[derive(Default)]
 struct World {
     host: Option<Host>,
     phone: [u64; 2],
     swap: phoneswap::Swap,
     camera: zoom::Zoom,
+    exposure: ViewExposure,
     grip: grip::Grip,
     ticks: u32,
     retry_in: u32,
@@ -175,6 +217,7 @@ impl World {
         FULL_MODEL.store(false, Release);
         SLATE_ACTIVE.store(false, Release);
         SHELL_SHADE.store(0, Release);
+        LCD_SHADE.store(0, Release);
         if let Some(h) = self.host.take() {
             self.camera.stop(&h);
             self.grip.forget();
@@ -352,12 +395,10 @@ impl World {
         // When the live model is unmodified the LCD zoom is already in the
         // phone picture. Frame the original phone once instead of zooming twice.
         let physical = self.swap.lit();
-        // Only the scripted view changes. Keep the rig, arm targets, model
-        // and LCD live while the player moves or looks around.
+        // Release the scripted camera but keep the handheld's local light
+        // attached to the same point relative to the shell in both views.
         if free_look {
-            if self.camera.is_on() {
-                self.camera.stop(&h);
-            }
+            self.camera.free_look(&h, physical.then_some(phone));
         } else {
             self.camera
                 .tick(&h, Some(phone), if physical { z } else { 1.95 }, true);
@@ -373,6 +414,13 @@ impl World {
         if !physical {
             return;
         }
+        let reading = if free_look || self.camera.is_on() {
+            self.camera.exposed_for
+        } else {
+            None
+        };
+        let shade = self.exposure.update(free_look, reading, Instant::now());
+        LCD_SHADE.store(shade, Release);
         // VISE has no screen readback. Keep the LCD's exposure compensation,
         // but counter it on the physical parts sharing the live material.
         let hour = unsafe { h.call::<1>(0x3D4E_6E66_37D3_0DF7, &[]) }.map_or(12, |v| v[0] as u32);

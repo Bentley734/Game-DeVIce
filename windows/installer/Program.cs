@@ -12,9 +12,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Game DeVIce + Digamma for Windows")]
 [assembly: AssemblyDescription("Game Boy Color and Digamma for VODKA and LMB")]
 [assembly: AssemblyCompany("Bentley734")]
-[assembly: AssemblyVersion("0.5.1.19")]
-[assembly: AssemblyFileVersion("0.5.1.19")]
-[assembly: AssemblyInformationalVersion("0.5.1-r14.1")]
+[assembly: AssemblyVersion("0.5.1.20")]
+[assembly: AssemblyFileVersion("0.5.1.20")]
+[assembly: AssemblyInformationalVersion("0.5.1-r15")]
 
 namespace GameDeviceSetup
 {
@@ -121,7 +121,7 @@ namespace GameDeviceSetup
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            Text = "Game DeVIce + Digamma Setup  r14.1";
+            Text = "Game DeVIce + Digamma Setup  r15";
             BackColor = Dark;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var space = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -294,8 +294,8 @@ namespace GameDeviceSetup
                 start = 90;
             }
             string summary = (plan.Core.Info.Length == 0 ? "" : plan.Core.Info + "\r\n\r\n") +
-                (plan.AlreadyInstalled ? "Verify GameDevice.asi r14 and repair missing files." :
-                plan.Update ? "Back up GameDevice.asi and update it to r14." : "Install GameDevice.asi r14 for both phone apps.") +
+                (plan.AlreadyInstalled ? "Verify GameDevice.asi r15 and repair missing files." :
+                plan.Update ? "Back up GameDevice.asi and update it to r15." : "Install GameDevice.asi r15 for both phone apps.") +
                 "\r\n" + plan.MeshInfo +
                 (plan.EnableLoader ? "\r\nEnable the installed VISE stream loader for Game DeVIce only." : "") +
                 "\r\n\r\n" + plan.LibrarySummary(false);

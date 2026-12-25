@@ -109,14 +109,9 @@ pub(crate) fn shade_for_gain(gain: f32) -> u8 {
     (2. * gain.clamp(1., 28.).log2()).round() as u8
 }
 
-/// Shade the original surface in linear light, including its UV gutters.
-/// The LCD is composited afterwards. Keep the power LED illuminated.
-pub(crate) fn shade(pixels: &mut [u8], steps: u8, slate: bool) {
-    if steps == 0 {
-        return;
-    }
-    let scale = (-0.25 * f32::from(steps)).exp2();
-    let lut: [u8; 256] = std::array::from_fn(|i| {
+fn shade_table(stops: f32) -> [u8; 256] {
+    let scale = (-stops).exp2();
+    std::array::from_fn(|i| {
         let v = i as f32 / 255.;
         let linear = if v <= 0.04045 {
             v / 12.92
@@ -130,7 +125,39 @@ pub(crate) fn shade(pixels: &mut [u8], steps: u8, slate: bool) {
             1.055 * c.powf(1. / 2.4) - 0.055
         };
         (encoded * 255.).round() as u8
-    });
+    })
+}
+
+/// Apply gameplay camera compensation only to the LCD on the output copy.
+/// The shell, controls, lens print and LED keep the close-up material.
+pub(crate) fn shade_lcd(
+    out: &mut [u8],
+    (x, y, width, height): (usize, usize, usize, usize),
+    eighths: u8,
+) {
+    if eighths == 0 {
+        return;
+    }
+    static TABLES: std::sync::LazyLock<[[u8; 256]; 25]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|i| shade_table(i as f32 / 8.)));
+    let lut = &TABLES[usize::from(eighths).min(TABLES.len() - 1)];
+    for row in y..y + height {
+        let start = 4 * (row * W + x);
+        for pixel in out[start..][..4 * width].chunks_exact_mut(4) {
+            for c in &mut pixel[..3] {
+                *c = lut[*c as usize];
+            }
+        }
+    }
+}
+
+/// Shade the original surface in linear light, including its UV gutters.
+/// The LCD is composited afterwards. Keep the power LED illuminated.
+pub(crate) fn shade(pixels: &mut [u8], steps: u8, slate: bool) {
+    if steps == 0 {
+        return;
+    }
+    let lut = shade_table(0.25 * f32::from(steps));
     let (x, y, w, h) = if slate {
         (427, 955, 11, 42) // Slate's green power LED in the second material
     } else {

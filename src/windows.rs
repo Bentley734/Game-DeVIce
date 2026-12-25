@@ -25,7 +25,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::{
     Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,23 +37,34 @@ static EXTRAS: AtomicBool = AtomicBool::new(false);
 static SONY_SESSION: AtomicU64 = AtomicU64::new(0);
 // A previous worker iteration cannot release input for a reopened handheld.
 static STICKS_SESSION: AtomicU64 = AtomicU64::new(0);
-static HOLD_HEIGHT: AtomicUsize = AtomicUsize::new(grip::DEFAULT_HEIGHT);
+// The upper bytes identify the open session. The low byte stores the two
+// coordinates together, including when GTA has neither stick.
+const _: () = assert!(grip::HEIGHTS.len() * grip::DISTANCES.len() <= 256);
+static HOLD_POSITION: AtomicU64 = AtomicU64::new(0);
 const PAUSE_HUD: u64 = 4;
 const DIGAMMA: u64 = 5;
 static SHELL_ID: AtomicU32 = AtomicU32::new(0);
 // A new session never receives a stale frame or a late close from a previous one.
 static SESSION: AtomicU64 = AtomicU64::new(0);
+// A tile being open does not mean the character's phone has a working display.
+// Keep rendering while waiting for a bind, but do not advance the cartridge.
+static PHONE_READY: AtomicU64 = AtomicU64::new(0);
+// A missing phone can use the regular HUD projection without closing or
+// reopening this cartridge. A request never carries into the next launch.
+static PHONE_HUD: AtomicU64 = AtomicU64::new(0);
 // A menu confirmation can still be down after the phone screen is restored.
 // Only the session that just closed may keep its tile disarmed.
 static EXIT_CONFIRM: AtomicU64 = AtomicU64::new(0);
 struct Picture {
     session: u64,
     serial: u64,
+    phone_hud: bool,
     rgba: Vec<u8>,
 }
 static LAST: Mutex<Picture> = Mutex::new(Picture {
     session: 0,
     serial: 0,
+    phone_hud: false,
     rgba: Vec::new(),
 });
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -172,14 +183,60 @@ extern "C" fn gd_gta_sticks() -> i32 {
     let session = SESSION.load(Acquire);
     i32::from(matches!(session & 255, 1 | 2 | DIGAMMA) && STICKS_SESSION.load(Acquire) == session)
 }
+fn publish_sticks(session: u64, free: bool, prefs: &settings::Settings) {
+    if session & 255 == 1 {
+        let (height, distance) = if free {
+            (prefs.hold_height, prefs.hold_distance)
+        } else if !prefs.gta_sticks {
+            (prefs.hold_height_off, grip::DEFAULT_DISTANCE)
+        } else {
+            // A temporary menu or focus change while free look is enabled.
+            grip::ORIGINAL_HOLD
+        };
+        let position = height * grip::DISTANCES.len() + distance;
+        HOLD_POSITION.store((session & !255) | position as u64, Release);
+    }
+    STICKS_SESSION.store(if free { session } else { 0 }, Release);
+}
+
 // The pose worker follows the live cartridge, including temporary returns to the menu.
-pub(crate) fn hold_height() -> usize {
-    if gd_gta_sticks() != 0 {
-        HOLD_HEIGHT.load(Relaxed)
-    } else {
-        0
+pub(crate) fn hold_position() -> (usize, usize) {
+    let session = SESSION.load(Acquire);
+    let snapshot = HOLD_POSITION.load(Acquire);
+    if session & 255 != 1 || snapshot >> 8 != session >> 8 {
+        return grip::ORIGINAL_HOLD;
+    }
+    let position = (snapshot & 255) as usize;
+    (
+        position / grip::DISTANCES.len(),
+        position % grip::DISTANCES.len(),
+    )
+}
+#[unsafe(no_mangle)]
+extern "C" fn gd_phone_ready(visible: i32) {
+    let session = SESSION.load(Acquire);
+    if session & 255 == 1 {
+        PHONE_READY.store(if visible != 0 { session } else { 0 }, Release);
     }
 }
+
+fn can_play(session: u64) -> bool {
+    session & 255 != 1 || PHONE_READY.load(Acquire) == session
+}
+
+fn phone_hud(session: u64) -> bool {
+    session & 255 == 1 && PHONE_HUD.load(Acquire) == session
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn gd_phone_hud(enable: i32) {
+    let session = SESSION.load(Acquire);
+    if session & 255 == 1 {
+        PHONE_READY.store(0, Release);
+        PHONE_HUD.store(if enable != 0 { session } else { 0 }, Release);
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn gd_close() {
     SESSION.fetch_and(!255, AcqRel);
@@ -190,7 +247,12 @@ unsafe extern "C" fn gd_frame(out: *mut u8, len: usize, last: u64) -> u64 {
         return 0;
     }
     let frame = lock(&LAST);
-    if frame.serial == last || frame.session != SESSION.load(Acquire) || frame.rgba.len() != BYTES {
+    let session = SESSION.load(Acquire);
+    // Never draw the unwrapped 3D atlas on the HUD or bind a HUD frame
+    // to the phone while the renderer is catching up with a display change.
+    if frame.serial == last || frame.session != session || frame.rgba.len() != BYTES
+        || frame.phone_hud != phone_hud(session)
+    {
         return 0;
     }
     unsafe {
@@ -271,6 +333,7 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
         let mut draw_at = start;
         let mut tick = start;
         let mut first_frame = true;
+        let mut displayed = false;
         while app.out && RUNNING.load(Acquire) && SESSION.load(Acquire) == session {
             std::thread::sleep(Duration::from_millis(4));
             let now = Instant::now();
@@ -297,19 +360,32 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                 app.out = controls.desk(d, &raw, &mut keeper, m, focus);
             } else {
                 prefs.values.console = app.console;
-                keys = controls.play(
-                    &raw,
-                    &mut app,
-                    m,
-                    &mut prefs,
-                    &mut keeper,
-                    focus,
-                    &mut zoom,
-                    dt,
-                );
-                let free = focus && gta_sticks(&app, &prefs);
-                HOLD_HEIGHT.store(prefs.hold_height, Relaxed);
-                STICKS_SESSION.store(if free { session } else { 0 }, Release);
+                let ready = can_play(session);
+                if ready {
+                    displayed = true;
+                    keys = controls.play(
+                        &raw,
+                        &mut app,
+                        m,
+                        &mut prefs,
+                        &mut keeper,
+                        focus,
+                        &mut zoom,
+                        dt,
+                    );
+                } else {
+                    // Keep Put Away available. Drop the previous sample so a
+                    // held launch/confirm cannot select anything on recovery.
+                    if controls.started || first_frame {
+                        m.pause();
+                        controls = Controls::default();
+                    }
+                    if controls.put_away(&raw, &prefs, now) {
+                        app.out = false;
+                    }
+                }
+                let free = ready && focus && gta_sticks(&app, &prefs);
+                publish_sticks(session, free, &prefs);
                 grip::press(pad, keys);
                 world::KEYS.store(keys, Relaxed);
                 world::ZOOM.store(zoom.to_bits(), Relaxed);
@@ -324,6 +400,7 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                 continue;
             }
             draw_at = now + Duration::from_millis(15);
+            let recovery = phone_hud(session);
             if let Some(d) = desk.as_mut() {
                 d.draw(&mut out, (start.elapsed().as_millis() / 500) as usize);
             } else {
@@ -333,12 +410,14 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                 // The bridge needs a first picture to bind the phone and start
                 // the world tick. Never seed the new lens with a second device.
                 let in_hand = mode == 1
+                    && !recovery
                     && (world::LENS_ACTIVE.load(Acquire)
                         || (first_frame && world::ENABLED.load(Acquire)));
                 let ready = if in_hand {
                     lens.set_model(world::FULL_MODEL.load(Acquire));
                     lens.set_slate(world::SLATE_ACTIVE.load(Acquire));
                     lens.set_shade(world::SHELL_SHADE.load(Acquire));
+                    lens.lcd_shade = world::LCD_SHADE.load(Acquire);
                     lens.render(&app, shell, filter, bright, keys, &mut out)
                 } else {
                     device.render(
@@ -349,7 +428,7 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                         bright,
                         keys,
                         zoom,
-                        mode == 2 || app.from_pause,
+                        recovery || mode == 2 || app.from_pause,
                         &mut out,
                     )
                 };
@@ -358,10 +437,11 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
                 }
             }
             let mut frame = lock(&LAST);
-            if first_frame || frame.rgba != out {
+            if first_frame || frame.phone_hud != recovery || frame.rgba != out {
                 frame.rgba.clone_from(&out);
                 frame.serial = frame.serial.wrapping_add(1).max(1);
                 frame.session = session;
+                frame.phone_hud = recovery;
                 first_frame = false;
             }
         }
@@ -370,8 +450,13 @@ fn run(data: PathBuf, mut prefs: settings::Settings, m: &mut Machine) {
             d.store(&mut keeper, m);
         } else {
             grip::press(Pad::of(app.system), 0);
-            app.close(m);
-            let _ = std::fs::write(file, zoom.to_string());
+            if displayed {
+                app.close(m);
+                let _ = std::fs::write(file, zoom.to_string());
+            } else {
+                // A failed open must never replace a quick-resume snapshot.
+                m.unload();
+            }
         }
         wait_release(session, &mut input);
     }
@@ -506,6 +591,14 @@ impl Controls {
         }
         true
     }
+    fn put_away(&mut self, raw: &keys::Raw, prefs: &settings::Settings, now: Instant) -> bool {
+        if raw.away(prefs.values.now(AWAY) as u32) {
+            self.close_since.get_or_insert(now).elapsed() > Duration::from_millis(200)
+        } else {
+            self.close_since = None;
+            false
+        }
+    }
     fn play(
         &mut self,
         raw: &keys::Raw,
@@ -518,13 +611,9 @@ impl Controls {
         dt: f32,
     ) -> u16 {
         let now = Instant::now();
-        if raw.away(prefs.values.now(AWAY) as u32) {
-            if self.close_since.get_or_insert(now).elapsed() > Duration::from_millis(200) {
-                a.out = false;
-                return 0;
-            }
-        } else {
-            self.close_since = None;
+        if self.put_away(raw, prefs, now) {
+            a.out = false;
+            return 0;
         }
         let hot = |vk| focused && !cfg!(test) && input::key(vk);
         let down = |bit| raw.pad.buttons & bit != 0;
@@ -643,6 +732,7 @@ mod tests {
         let mut keeper = Keeper::new(data.clone());
         let mut prefs = settings::Settings::read(&data);
         prefs.hold_height = grip::HEIGHTS.len() - 1;
+        prefs.hold_distance = 0;
         for aliases in [false, true] {
             prefs.left_ab = aliases;
             let mut controls = Controls::default();
@@ -666,6 +756,7 @@ mod tests {
             assert!(saved.gta_sticks);
             assert_eq!(saved.left_ab, aliases);
             assert_eq!(grip::HEIGHTS[saved.hold_height].0, "Eye level");
+            assert_eq!(grip::DISTANCES[saved.hold_distance].0, "24 cm");
             if aliases {
                 step(&mut a, L3, 1., true);
                 assert_eq!(step(&mut a, L3 | LB, 1., true), (emu::L2, 0.5, true));
@@ -1197,18 +1288,133 @@ mod tests {
     }
 
     #[test]
+    fn only_the_current_in_hand_session_uses_the_matching_sticks_position() {
+        let _one = emu::tests::alone();
+        let data = emu::tests::folder("win-hold-position");
+        let mut prefs = settings::Settings::read(&data);
+        let session = SESSION.swap(0x101, AcqRel);
+        let sticks = STICKS_SESSION.load(Acquire);
+        let position = HOLD_POSITION.load(Relaxed);
+        for height in 0..grip::HEIGHTS.len() {
+            prefs.hold_height_off = grip::HEIGHTS.len() - 1 - height;
+            for distance in 0..grip::DISTANCES.len() {
+                prefs.gta_sticks = true;
+                prefs.hold_height = height;
+                prefs.hold_distance = distance;
+                publish_sticks(0x101, true, &prefs);
+                assert_eq!(hold_position(), (height, distance));
+                assert_eq!(gd_gta_sticks(), 1);
+                publish_sticks(0x101, false, &prefs);
+                assert_eq!(hold_position(), grip::ORIGINAL_HOLD);
+                prefs.gta_sticks = false;
+                publish_sticks(0x101, false, &prefs);
+                assert_eq!(hold_position(), (prefs.hold_height_off, grip::DEFAULT_DISTANCE));
+                assert_eq!(gd_gta_sticks(), 0);
+            }
+        }
+        prefs.hold_height_off = 3;
+        publish_sticks(0x101, false, &prefs);
+        SESSION.store(0x201, Release);
+        assert_eq!(hold_position(), grip::ORIGINAL_HOLD);
+        for mode in [2, 3, PAUSE_HUD, DIGAMMA] {
+            SESSION.store(0x300 | mode, Release);
+            publish_sticks(0x300 | mode, true, &prefs);
+            assert_eq!(hold_position(), grip::ORIGINAL_HOLD);
+        }
+        HOLD_POSITION.store(position, Relaxed);
+        STICKS_SESSION.store(sticks, Release);
+        SESSION.store(session, Release);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn missing_phone_can_prepare_a_cartridge_without_replacing_quick_resume() {
+        let _one = emu::tests::alone();
+        let data = emu::tests::folder("win-wait-for-phone");
+        fs::create_dir_all(data.join("roms/GBC")).unwrap();
+        fs::copy("tests/demo.gbc", data.join("roms/GBC/demo.gbc")).unwrap();
+        fs::write(data.join("last"), "GBC/demo.gbc").unwrap();
+        fs::write(data.join("settings.ini"), "model=1\ngta_sticks=1\n").unwrap();
+        fs::write(data.join("zoom"), "0.5000").unwrap();
+        let path: Vec<u16> = data.as_os_str().encode_wide().chain(Some(0)).collect();
+        assert_eq!(unsafe { gd_init(path.as_ptr()) }, 2);
+        assert_eq!(gd_open(1), 1);
+        let mut pixels = vec![0u8; BYTES];
+        let start = Instant::now();
+        while unsafe { gd_frame(pixels.as_mut_ptr(), BYTES, 0) } == 0 {
+            assert!(start.elapsed().as_secs() < 10, "no initial frame while waiting");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(gd_gta_sticks(), 0);
+        assert!(!can_play(SESSION.load(Acquire)));
+        gd_close();
+        gd_shutdown();
+        assert!(!data.join("states/GBC/demo.gbc.state").exists());
+        assert_eq!(fs::read_to_string(data.join("zoom")).unwrap(), "0.5000");
+        assert_eq!(fs::read_to_string(data.join("last")).unwrap(), "GBC/demo.gbc");
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn missing_handset_switches_views_in_one_worker_without_stale_frames() {
+        let _one = emu::tests::alone();
+        let data = emu::tests::folder("window-phone-recovery");
+        fs::create_dir_all(data.join("roms/GBC")).unwrap();
+        fs::copy("tests/demo.gbc", data.join("roms/GBC/demo.gbc")).unwrap();
+        fs::write(data.join("last"), "GBC/demo.gbc").unwrap();
+        fs::write(data.join("settings.ini"), "model=1\n").unwrap();
+        let path: Vec<u16> = data.as_os_str().encode_wide().chain(Some(0)).collect();
+        assert_eq!(unsafe { gd_init(path.as_ptr()) }, 2);
+        assert_eq!(gd_open(1), 1);
+        let session = SESSION.load(Acquire);
+        let mut pixels = vec![0u8; BYTES];
+        let mut last = 0;
+        let mut check_frame = |hud: bool| {
+            let start = Instant::now();
+            loop {
+                let id = unsafe { gd_frame(pixels.as_mut_ptr(), BYTES, last) };
+                if id != 0 {
+                    assert!(id > last);
+                    assert_eq!(SESSION.load(Acquire), session);
+                    assert_eq!(pixels[3], if hud { 0 } else { 255 });
+                    assert!(pixels.chunks_exact(4).any(|p| p[3] == 255));
+                    last = id;
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 5, "waiting for HUD={hud}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        check_frame(false);
+        for hud in [true, false, true] {
+            gd_phone_hud(i32::from(hud));
+            assert!(!can_play(session));
+            check_frame(hud);
+            gd_phone_ready(1);
+            assert!(can_play(session));
+        }
+        gd_close();
+        assert_eq!(gd_open(1), 1);
+        let next = SESSION.load(Acquire);
+        assert_ne!(session, next);
+        assert!(!phone_hud(next) && !can_play(next));
+        gd_shutdown();
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn worker_starts_publishes_and_stops() {
         let _one = emu::tests::alone();
         let data = emu::tests::folder("windows-worker");
         let wide: Vec<u16> = data.as_os_str().encode_wide().chain(Some(0)).collect();
-        std::fs::write(data.join("settings.ini"), "extras=1\nmodel=0\n").unwrap();
+        std::fs::write(data.join("settings.ini"), "extras=1\nmodel=0\nhold_height_off=High\nhold_distance=24 cm\n").unwrap();
         assert_eq!(unsafe { gd_init(wide.as_ptr()) }, 3);
         let mut pixels = vec![0u8; BYTES];
         let mut last = 0;
         for mode in [2, 1, 5, 3, 4, 5, 1, 2] {
             assert_eq!(gd_open(mode), 1);
+            assert_eq!(can_play(SESSION.load(Acquire)), mode != 1);
             assert_eq!(gd_gta_sticks(), 0);
-            assert_eq!(hold_height(), 0);
             assert_eq!(gd_open(1), 0);
             assert_eq!(gd_active(), 1);
             let start = Instant::now();
@@ -1230,10 +1436,22 @@ mod tests {
                 assert!(start.elapsed().as_secs() < 10, "no frame for mode {mode}");
                 std::thread::sleep(Duration::from_millis(10));
             }
+            let expected = if mode == 1 { (3, grip::DEFAULT_DISTANCE) } else { grip::ORIGINAL_HOLD };
+            assert_eq!(hold_position(), expected);
+            if mode == 1 {
+                let session = SESSION.load(Acquire);
+                assert!(!can_play(session), "first picture must not start playback");
+                gd_phone_ready(1);
+                assert!(can_play(session));
+                gd_phone_ready(0);
+                assert!(!can_play(session));
+                gd_phone_ready(1);
+                assert!(can_play(session));
+            }
             STICKS_SESSION.store(SESSION.load(Acquire), Release);
             gd_close();
             assert_eq!(gd_gta_sticks(), 0);
-            assert_eq!(hold_height(), 0);
+            assert_eq!(hold_position(), grip::ORIGINAL_HOLD);
             assert_eq!(gd_active(), 0);
             assert_eq!(unsafe { gd_frame(pixels.as_mut_ptr(), BYTES, 0) }, 0);
         }

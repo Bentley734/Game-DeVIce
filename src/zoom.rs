@@ -1,5 +1,5 @@
 //! The look at the Game Boy: a camera that hangs on the handheld itself, straight in front of its face, so
-//! the handheld is square and in the middle of the screen however close the view is and however the
+//! the handheld stays square and the LCD in view however close the camera is and however the
 //! character breathes or moves.
 
 use std::sync::Mutex;
@@ -59,6 +59,12 @@ pub struct Zoom {
     on: bool,
     /// The zoom shown now, on its way to the wanted one.
     now: f32,
+    /// How far the handheld has risen from the original grip to eye level.
+    #[cfg(windows)]
+    lift: f32,
+    /// Reading shared by the local lamp and the LCD exposure correction.
+    #[cfg(windows)]
+    pub(crate) exposed_for: Option<f32>,
     last: Instant,
     /// How strong the lamp is.
     lamp: f32,
@@ -66,7 +72,13 @@ pub struct Zoom {
 
 impl Default for Zoom {
     fn default() -> Self {
-        Self { id: None, on: false, now: 1.0, last: Instant::now(), lamp: 0.0 }
+        Self {
+            id: None, on: false, now: 1.0, last: Instant::now(), lamp: 0.0,
+            #[cfg(windows)]
+            lift: 0.0,
+            #[cfg(windows)]
+            exposed_for: None,
+        }
     }
 }
 
@@ -90,6 +102,23 @@ fn narrow(fov: f32, zoom: f32) -> f32 {
 pub fn view(zoom: f32) -> (f32, f32) {
     let half = FAR * (VIEW.to_radians() / 2.0).tan() / zoom;
     (half, (LCD_TOP + MARGIN - half).clamp(0.0, LCD_MIDDLE))
+}
+
+#[cfg(windows)]
+fn close_up_lift(height: usize) -> f32 {
+    use crate::grip::{HEIGHTS, ORIGINAL_HOLD};
+    1.0 - HEIGHTS[height].1.sin() / HEIGHTS[ORIGINAL_HOLD.0].1.sin()
+}
+
+/// The attached camera follows the shell. Lower its mount and aim together
+/// for a visible lift without tilting the LCD. Use only spare room above the
+/// shell, so tighter zooms keep their original model-specific framing.
+#[cfg(windows)]
+fn close_up_centre(zoom: f32, slate: bool, lift: f32) -> f32 {
+    let (half, colour_up) = view(zoom);
+    let up = if slate { crate::windows::slate::camera_up(half, MARGIN) } else { colour_up };
+    let spare = (half - crate::body::L * 0.5 - 0.0015).max(0.);
+    up - lift * spare.min(half * 0.2)
 }
 
 /// The camera for `zoom`: its view angle (degrees) and how far in front of the handheld it is.
@@ -154,15 +183,15 @@ pub fn watch(h: &Host, frame: u32) -> bool {
     there
 }
 
-/// The mean light of the title's picture.
-fn mean_light(h: &Host) -> Option<f32> {
+/// Mean scene light and the light the camera is currently exposing for.
+fn meter(h: &Host) -> Option<(f32, f32)> {
     let base = h.title_base();
     let get = |at: usize| {
         let mut b = [0u8; 4];
         (base != 0 && h.memory().read(base + at, &mut b)).then(|| f32::from_le_bytes(b)).filter(|v| v.is_finite())
     };
     let (stops, mean, light) = (get(STOPS)?, get(MEAN_LIGHT)?, get(EXPOSED_FOR)?);
-    ((5.0..25.0).contains(&(stops.exp2() * light)) && (1e-3..1e7).contains(&mean)).then_some(mean)
+    ((5.0..25.0).contains(&(stops.exp2() * light)) && (1e-3..1e7).contains(&mean)).then_some((mean, light))
 }
 
 /// How strong the lamp has to be in a scene of this mean light (without it): much stronger than the night,
@@ -172,24 +201,46 @@ fn lamp(scene: f32) -> f32 {
 }
 
 impl Zoom {
+    fn elapsed(&mut self) -> f32 {
+        let now = Instant::now();
+        let seconds = now.duration_since(self.last).as_secs_f32().min(0.1);
+        self.last = now;
+        seconds
+    }
+
+    /// Leave the game camera in control. Use the same one-frame fill as the
+    /// scripted view, without coupling the lamp's smoothing to camera ownership.
+    #[cfg(windows)]
+    pub(crate) fn free_look(&mut self, h: &Host, held: Option<[u64; 2]>) {
+        if self.on || self.id.is_some() {
+            self.stop(h);
+        }
+        if let Some(phone) = held {
+            let seconds = self.elapsed();
+            self.light(h, phone, seconds, self.lamp > 0.);
+        }
+    }
+
     /// Once per tick; `held` = the handheld's entity while it is to be looked at, `now` = this camera can take over from the
     /// game's own. Both ways it is a cut: a glide would go through the character's head.
     pub fn tick(&mut self, h: &Host, held: Option<[u64; 2]>, zoom: f32, now: bool) {
-        let seconds = self.last.elapsed().as_secs_f32().min(0.1);
-        self.last = Instant::now();
+        let seconds = self.elapsed();
         let Some([a, b]) = held else {
             self.stop(h);
             return;
         };
-        self.now = if self.on { self.now + (zoom - self.now) * (1.0 - (-seconds / QUICK).exp()) } else { zoom };
+        let change = 1.0 - (-seconds / QUICK).exp();
+        self.now = if self.on { self.now + (zoom - self.now) * change } else { zoom };
         let f = |v: f32| u64::from(v.to_bits());
         let (angle, far) = camera(self.now);
+        #[cfg(not(windows))]
         let up = FRONT[2] + view(self.now).1;
         #[cfg(windows)]
-        let up = if crate::windows::world::SLATE_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
-            FRONT[2] + crate::windows::slate::camera_up(view(self.now).0, MARGIN)
-        } else {
-            up
+        let up = {
+            let target = close_up_lift(crate::windows::hold_position().0);
+            self.lift = if self.on { self.lift + (target - self.lift) * change } else { target };
+            let slate = crate::windows::world::SLATE_ACTIVE.load(Ordering::Acquire);
+            FRONT[2] + close_up_centre(self.now, slate, self.lift)
         };
         let exists = |id: u64| call::<1>(h, DOES_CAM_EXIST, &[id]).is_some_and(|r| r[0] & 0xff != 0);
         if !self.id.is_some_and(exists) {
@@ -208,7 +259,7 @@ impl Zoom {
         call::<1>(h, SET_CAM_NEAR_CLIP, &[id, f(far - IN_FRONT)]);
         // Sharp where the handheld is, not where the floor behind it is.
         call::<1>(h, SET_CAM_FOCUS_DISTANCE, &[id, f(far)]);
-        self.light(h, [a, b], seconds);
+        self.light(h, [a, b], seconds, self.on);
         if !self.on && now {
             self.on = true;
             call::<1>(h, RENDER_SCRIPT_CAMS, &[1, 0, 0, 1, 0, 0]);
@@ -217,9 +268,12 @@ impl Zoom {
     }
 
     /// The lamp, which lasts for one frame.
-    fn light(&mut self, h: &Host, [a, b]: [u64; 2], seconds: f32) {
-        let want = mean_light(h).map_or(LAMP_PLAIN, |m| lamp(m - self.lamp * LAMP_ADDS));
-        self.lamp = if self.on { self.lamp + (want - self.lamp) * (1.0 - (-seconds / 0.6).exp()) } else { want };
+    fn light(&mut self, h: &Host, [a, b]: [u64; 2], seconds: f32, smooth: bool) {
+        let reading = meter(h);
+        #[cfg(windows)]
+        { self.exposed_for = reading.map(|(_, light)| light); }
+        let want = reading.map_or(LAMP_PLAIN, |(m, _)| lamp(m - self.lamp * LAMP_ADDS));
+        self.lamp = if smooth { self.lamp + (want - self.lamp) * (1.0 - (-seconds / 0.6).exp()) } else { want };
         let f = |v: f32| u64::from(v.to_bits());
         let [xy, z] = pack(LAMP);
         let Some([xy, z]) = call::<2>(h, OFFSET_IN_WORLD, &[a, b, xy, z]) else { return };
@@ -290,6 +344,29 @@ mod tests {
             assert!((z - want).abs() < 1e-6);
         }
         assert!((next(1.8) - 2.1).abs() < 1e-6 && (next(MAX) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn off_height_raises_both_models_only_when_the_whole_shell_fits() {
+        for slate in [false, true] {
+            for zoom in STEPS.into_iter().chain((0..=120).map(|n| MIN + (MAX - MIN) * n as f32 / 120.)) {
+                let (half, colour_up) = view(zoom);
+                let original = if slate { crate::windows::slate::camera_up(half, MARGIN) } else { colour_up };
+                let mut previous = original;
+                for height in 0..crate::grip::HEIGHTS.len() {
+                    let centre = close_up_centre(zoom, slate, close_up_lift(height));
+                    if height == 0 || half <= crate::body::L * 0.5 + 0.0015 {
+                        assert_eq!(centre, original);
+                    } else {
+                        assert!(centre < previous);
+                        assert!(centre + half > crate::body::L * 0.5);
+                        assert!(centre - half < -crate::body::L * 0.5);
+                    }
+                    previous = centre;
+                }
+            }
+        }
     }
 
     #[test]

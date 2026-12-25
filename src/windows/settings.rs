@@ -4,7 +4,7 @@ use crate::{
     clock,
     consoles::*,
     emu::*,
-    grip::{DEFAULT_HEIGHT, HEIGHTS},
+    grip::{DEFAULT_DISTANCE, DEFAULT_HEIGHT, DISTANCES, HEIGHTS, ORIGINAL_HOLD},
     keeper::Keeper,
 };
 use std::fmt::Write;
@@ -17,8 +17,10 @@ const SHELL_ROW: usize = SETTINGS_START + SHELL;
 const RTC_ROW: usize = SETTINGS_START + COUNT;
 const EXTRAS_ROW: usize = RTC_ROW + 1;
 const GTA_STICKS_ROW: usize = EXTRAS_ROW + 1;
-const HEIGHT_ROW: usize = GTA_STICKS_ROW + 1;
-const LEFT_AB_ROW: usize = HEIGHT_ROW + 1;
+const OFF_HEIGHT_ROW: usize = GTA_STICKS_ROW + 1;
+const HEIGHT_ROW: usize = OFF_HEIGHT_ROW + 1;
+const DISTANCE_ROW: usize = HEIGHT_ROW + 1;
+const LEFT_AB_ROW: usize = DISTANCE_ROW + 1;
 const PANEL_ROWS: usize = LEFT_AB_ROW + 1;
 
 pub struct Panel {
@@ -34,7 +36,9 @@ pub struct Settings {
     pub world: bool,
     pub(super) slate: bool,
     pub gta_sticks: bool,
+    pub(super) hold_height_off: usize,
     pub(super) hold_height: usize,
+    pub(super) hold_distance: usize,
     pub left_ab: bool,
     file: PathBuf,
     scope: usize,
@@ -51,7 +55,9 @@ impl Settings {
         let mut world = true;
         let mut slate = false;
         let mut gta_sticks = false;
+        let mut hold_height_off = ORIGINAL_HOLD.0;
         let mut hold_height = DEFAULT_HEIGHT;
+        let mut hold_distance = DEFAULT_DISTANCE;
         let mut left_ab = false;
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -61,11 +67,19 @@ impl Settings {
                 "model" => world = v != "0",
                 "handheld" => slate = v.eq_ignore_ascii_case("Slate"),
                 "gta_sticks" => gta_sticks = v == "1",
-                "hold_height" => {
-                    hold_height = HEIGHTS
+                "hold_height" | "hold_height_off" => {
+                    let height = HEIGHTS.iter().position(|(name, _)| name.eq_ignore_ascii_case(v));
+                    if k == "hold_height_off" {
+                        hold_height_off = height.unwrap_or(ORIGINAL_HOLD.0);
+                    } else {
+                        hold_height = height.unwrap_or(DEFAULT_HEIGHT);
+                    }
+                }
+                "hold_distance" => {
+                    hold_distance = DISTANCES
                         .iter()
                         .position(|(name, _)| name.eq_ignore_ascii_case(v))
-                        .unwrap_or(DEFAULT_HEIGHT);
+                        .unwrap_or(DEFAULT_DISTANCE);
                 }
                 "left_ab" => left_ab = v == "1",
                 _ => {
@@ -83,7 +97,9 @@ impl Settings {
             world,
             slate,
             gta_sticks,
+            hold_height_off,
             hold_height,
+            hold_distance,
             left_ab,
             file,
             scope: 0,
@@ -99,12 +115,14 @@ impl Settings {
     fn keep(&mut self) -> bool {
         let profiles_saved = self.values.keep();
         let mut text = format!(
-            "model={}\nhandheld={}\nextras={}\ngta_sticks={}\nhold_height={}\nleft_ab={}\n",
+            "model={}\nhandheld={}\nextras={}\ngta_sticks={}\nhold_height_off={}\nhold_height={}\nhold_distance={}\nleft_ab={}\n",
             u8::from(self.world),
             if self.slate { "Slate" } else { "Color" },
             u8::from(self.extras),
             u8::from(self.gta_sticks),
+            HEIGHTS[self.hold_height_off].0,
             HEIGHTS[self.hold_height].0,
+            DISTANCES[self.hold_distance].0,
             u8::from(self.left_ab)
         );
         for (i, s) in SETTINGS.iter().enumerate() {
@@ -186,7 +204,9 @@ impl Settings {
         let switch = |enabled| if enabled { "On" } else { "Off" };
         lines.push(format!("Pokemon extras  {}", switch(self.extras)));
         lines.push(format!("GTA sticks  {}", switch(self.gta_sticks)));
-        lines.push(format!("Hold height  {}", HEIGHTS[self.hold_height].0));
+        lines.push(format!("Height (off)  {}", HEIGHTS[self.hold_height_off].0));
+        lines.push(format!("Height (on)  {}", HEIGHTS[self.hold_height].0));
+        lines.push(format!("Hold distance  {}", DISTANCES[self.hold_distance].0));
         lines.push(format!("L1/L2 as A/B  {}", switch(self.left_ab)));
         debug_assert_eq!(lines.len(), PANEL_ROWS);
         let footer = if footer == "CANNOT SAVE SETTINGS" {
@@ -203,7 +223,9 @@ impl Settings {
             }
         } else if self.row == GTA_STICKS_ROW {
             "L3 TOGGLE / D-PAD GAME"
-        } else if self.row == HEIGHT_ROW {
+        } else if self.row == OFF_HEIGHT_ROW {
+            "WHEN GTA STICKS IS OFF"
+        } else if matches!(self.row, HEIGHT_ROW | DISTANCE_ROW) {
             "WHEN GTA STICKS IS ON"
         } else if self.row == LEFT_AB_ROW {
             "L3 + L1 FOR ORIGINAL L"
@@ -298,11 +320,23 @@ impl Settings {
                     footer = "RESTART FOR PHONE TILE".into();
                 }
                 GTA_STICKS_ROW => self.gta_sticks = !reset && !self.gta_sticks,
-                HEIGHT_ROW => {
-                    self.hold_height = if reset {
-                        DEFAULT_HEIGHT
+                OFF_HEIGHT_ROW | HEIGHT_ROW => {
+                    let (height, default) = if self.row == OFF_HEIGHT_ROW {
+                        (&mut self.hold_height_off, ORIGINAL_HOLD.0)
                     } else {
-                        (self.hold_height as i32 + delta).rem_euclid(HEIGHTS.len() as i32) as usize
+                        (&mut self.hold_height, DEFAULT_HEIGHT)
+                    };
+                    *height = if reset {
+                        default
+                    } else {
+                        (*height as i32 + delta).rem_euclid(HEIGHTS.len() as i32) as usize
+                    };
+                }
+                DISTANCE_ROW => {
+                    self.hold_distance = if reset {
+                        DEFAULT_DISTANCE
+                    } else {
+                        (self.hold_distance as i32 + delta).rem_euclid(DISTANCES.len() as i32) as usize
                     };
                 }
                 LEFT_AB_ROW => self.left_ab = !reset && !self.left_ab,
@@ -417,17 +451,19 @@ mod tests {
         }
         assert_eq!(prefs.system(), Some(Console::Gb));
         let panel = app.settings.as_ref().unwrap();
-        assert_eq!(panel.lines.len(), 13);
-        assert_eq!(panel.row, 12);
+        assert_eq!(panel.lines.len(), 15);
+        assert_eq!(panel.row, 14);
         assert_eq!(panel.lines[9], "Pokemon extras  On");
         assert_eq!(panel.lines[10], "GTA sticks  Off");
-        assert_eq!(panel.lines[11], "Hold height  High");
-        assert_eq!(panel.lines[12], "L1/L2 as A/B  On");
+        assert_eq!(panel.lines[11], "Height (off)  Original");
+        assert_eq!(panel.lines[12], "Height (on)  High");
+        assert_eq!(panel.lines[13], "Hold distance  32 cm");
+        assert_eq!(panel.lines[14], "L1/L2 as A/B  On");
         assert!(panel.footer.contains("L3 + L1"));
         let saved = Settings::read(&data);
         assert!(saved.left_ab && !saved.gta_sticks);
 
-        for key in [UP, UP, LEFT] {
+        for key in [UP, UP, UP, UP, LEFT] {
             prefs.turn(&mut app, &mut m, &mut keeper, key, false);
         }
         let saved = Settings::read(&data);
@@ -438,8 +474,9 @@ mod tests {
 
         prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
         assert!(!prefs.gta_sticks && prefs.left_ab);
-        prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
-        prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
+        for _ in 0..4 {
+            prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
+        }
         prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
         prefs.turn(&mut app, &mut m, &mut keeper, DOWN, false);
         assert_eq!(app.settings.as_ref().unwrap().row, 0);
@@ -462,7 +499,7 @@ mod tests {
         let mut keeper = Keeper::new(data.clone());
         assert_eq!(prefs.hold_height, DEFAULT_HEIGHT);
         prefs.open(&mut app);
-        for key in [RIGHT, UP, UP] {
+        for key in [RIGHT, UP, UP, UP] {
             prefs.turn(&mut app, &mut m, &mut keeper, key, false);
         }
         for (key, want) in [
@@ -478,7 +515,7 @@ mod tests {
             prefs.turn(&mut app, &mut m, &mut keeper, key, false);
             let panel = app.settings.as_ref().unwrap();
             assert_eq!(panel.row, HEIGHT_ROW);
-            assert_eq!(panel.lines[HEIGHT_ROW], format!("Hold height  {want}"));
+            assert_eq!(panel.lines[HEIGHT_ROW], format!("Height (on)  {want}"));
             assert!(panel.footer.contains("GTA STICKS"));
             let saved = Settings::read(&data);
             assert!(saved.gta_sticks && saved.left_ab);
@@ -486,6 +523,85 @@ mod tests {
         }
         prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
         assert_eq!(Settings::read(&data).hold_height, DEFAULT_HEIGHT);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn close_up_height_is_independent_and_survives_l3_and_reopening() {
+        let data = crate::emu::tests::folder("win-height-off");
+        let file = data.join("settings.ini");
+        for value in ["", "hold_height_off=unknown\n"] {
+            let text = format!("hold_height=Medium\nhold_distance=40 cm\ngta_sticks=0\n{value}");
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(Settings::read(&data).hold_height_off, ORIGINAL_HOLD.0);
+        }
+        let mut app = App::new(data.clone());
+        let mut prefs = Settings::read(&data);
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        prefs.open(&mut app);
+        for key in [RIGHT, UP, UP, UP, UP] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+        }
+        for (key, want) in [
+            (LEFT, "Eye level"), (RIGHT, "Original"), (RIGHT, "Low"),
+            (RIGHT, "Medium"), (RIGHT, "High"), (RIGHT, "Eye level"),
+        ] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+            let panel = app.settings.as_ref().unwrap();
+            assert_eq!(panel.row, OFF_HEIGHT_ROW);
+            assert_eq!(panel.lines[OFF_HEIGHT_ROW], format!("Height (off)  {want}"));
+            assert_eq!(panel.footer, "WHEN GTA STICKS IS OFF");
+            assert!(panel.lines.iter().all(|line| line.len() <= 25));
+            let saved = Settings::read(&data);
+            assert!(!saved.gta_sticks);
+            assert_eq!(HEIGHTS[saved.hold_height_off].0, want);
+            assert_eq!(HEIGHTS[saved.hold_height].0, "Medium");
+            assert_eq!(DISTANCES[saved.hold_distance].0, "40 cm");
+        }
+        prefs.toggle_sticks(&mut app);
+        prefs.toggle_sticks(&mut app);
+        assert_eq!(HEIGHTS[Settings::read(&data).hold_height_off].0, "Eye level");
+        prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
+        let saved = Settings::read(&data);
+        assert_eq!(saved.hold_height_off, ORIGINAL_HOLD.0);
+        assert_eq!(HEIGHTS[saved.hold_height].0, "Medium");
+        assert_eq!(DISTANCES[saved.hold_distance].0, "40 cm");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn hold_distance_wraps_persists_and_resets_without_changing_height() {
+        let data = crate::emu::tests::folder("win-hold-distance");
+        let file = data.join("settings.ini");
+        for value in ["", "hold_distance=unknown\n"] {
+            std::fs::write(&file, format!("hold_height=Eye level\ngta_sticks=1\nleft_ab=1\n{value}")).unwrap();
+            assert_eq!(Settings::read(&data).hold_distance, DEFAULT_DISTANCE);
+        }
+        let mut prefs = Settings::read(&data);
+        let mut app = App::new(data.clone());
+        let mut m = Machine::silent(data.clone());
+        let mut keeper = Keeper::new(data.clone());
+        prefs.open(&mut app);
+        for key in [RIGHT, UP, UP] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+        }
+        for (key, want) in [
+            (RIGHT, "36 cm"), (RIGHT, "40 cm"), (RIGHT, "24 cm"), (LEFT, "40 cm"),
+            (LEFT, "36 cm"), (LEFT, "32 cm"), (LEFT, "28 cm"), (LEFT, "24 cm"),
+        ] {
+            prefs.turn(&mut app, &mut m, &mut keeper, key, false);
+            let panel = app.settings.as_ref().unwrap();
+            assert_eq!(panel.row, DISTANCE_ROW);
+            assert_eq!(panel.lines[DISTANCE_ROW], format!("Hold distance  {want}"));
+            assert!(panel.footer.contains("GTA STICKS"));
+            let saved = Settings::read(&data);
+            assert_eq!(DISTANCES[saved.hold_distance].0, want);
+            assert_eq!(HEIGHTS[saved.hold_height].0, "Eye level");
+            assert!(saved.gta_sticks && saved.left_ab);
+        }
+        prefs.turn(&mut app, &mut m, &mut keeper, 0, true);
+        assert_eq!(Settings::read(&data).hold_distance, DEFAULT_DISTANCE);
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -498,7 +614,7 @@ mod tests {
         let mut keeper = Keeper::new(data.clone());
         prefs.open(&mut app);
         std::fs::create_dir(data.join("settings.ini.tmp")).unwrap();
-        for _ in 0..3 {
+        for _ in 0..5 {
             prefs.turn(&mut app, &mut m, &mut keeper, UP, false);
             prefs.turn(&mut app, &mut m, &mut keeper, RIGHT, false);
             assert_eq!(

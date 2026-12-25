@@ -160,6 +160,7 @@ pub(super) fn run(data: &Path, session: u64, machine: &mut Machine, out: &mut Ve
                 frame.rgba.clone_from(out);
                 frame.serial = frame.serial.wrapping_add(1).max(1);
                 frame.session = session;
+                frame.phone_hud = false;
             }
             std::thread::sleep(Duration::from_millis(4));
         }

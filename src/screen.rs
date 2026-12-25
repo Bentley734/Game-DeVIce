@@ -98,11 +98,11 @@ impl Lcd {
             // The panel replaces the game with a 160 x 144 LCD, even on a wide cartridge.
             self.dots = [DOTS_W as f32, DOTS_H as f32];
             self.fill(0, 0, DOTS_W, DOTS_H, BACK);
-            self.centred(3, &panel.title, HOT);
-            self.fill(6, 12, 148, 1, TEXT);
-            // Keep all 13 seven-dot labels visible with two dots between rows.
+            self.centred(1, &panel.title, HOT);
+            self.fill(6, 9, 148, 1, TEXT);
+            // Fifteen seven-dot labels, with room for the footer and notices.
             for (i, row) in panel.lines.iter().enumerate() {
-                let y = 16 + i as i32 * 9;
+                let y = 11 + i as i32 * 8;
                 if i == panel.row { self.fill(2, y - 1, DOTS_W - 4, 9, [52, 70, 56]); }
                 self.text(5, y, &clip(row, 25), if i == panel.row { HOT } else { TEXT });
             }
@@ -227,7 +227,7 @@ mod tests {
         let mut lcd = Lcd::default();
         assert!(lcd.compose(&app));
         let stride = WIDTH as usize * K as usize * 4;
-        let model = 25 * stride..32 * stride;
+        let model = 19 * stride..26 * stride;
         let before = lcd.rgba[model.clone()].to_vec();
         prefs.turn(&mut app, &mut machine, &mut keeper, emu::RIGHT, false);
         assert!(lcd.compose(&app));
@@ -238,6 +238,34 @@ mod tests {
         let panel = app.settings.as_ref().unwrap();
         assert!(panel.lines.iter().all(|row| row.len() <= 25));
         assert!(panel.footer.len() <= 26);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hold_distance_redraws_only_its_own_row_on_both_lcd_layouts() {
+        use super::*;
+        let data = emu::tests::folder("win-distance-lcd");
+        let mut app = App::new(data.clone());
+        let mut prefs = crate::windows::settings::Settings::read(&data);
+        let mut machine = emu::Machine::silent(data.clone());
+        let mut keeper = crate::keeper::Keeper::new(data.clone());
+        prefs.open(&mut app);
+        for _ in 0..2 {
+            prefs.turn(&mut app, &mut machine, &mut keeper, emu::UP, false);
+        }
+        let stride = WIDTH as usize * K as usize * 4;
+        for wide in [false, true] {
+            let mut lcd = Lcd { wide, ..Lcd::default() };
+            assert!(lcd.compose(&app));
+            let before = lcd.rgba.clone();
+            prefs.turn(&mut app, &mut machine, &mut keeper, emu::LEFT, false);
+            assert!(lcd.compose(&app));
+            let row = 115 * stride..122 * stride;
+            assert_ne!(&before[row.clone()], &lcd.rgba[row.clone()]);
+            assert_eq!(&before[..row.start], &lcd.rgba[..row.start]);
+            assert_eq!(&before[row.end..], &lcd.rgba[row.end..]);
+        }
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -258,8 +286,8 @@ mod tests {
             let stride = WIDTH as usize * K as usize * 4;
             lcd.rgba[start * stride..end * stride].chunks_exact(4)
         };
-        assert!(rows(124, 131).any(|px| px[..3] == HOT));
-        assert!(rows(132, 134).all(|px| px[..3] == BACK));
+        assert!(rows(123, 130).any(|px| px[..3] == HOT));
+        assert!(rows(131, 134).all(|px| px[..3] == BACK));
         assert!(rows(134, 141).any(|px| px[..3] == HOT));
         std::fs::remove_dir_all(data).unwrap();
     }

@@ -33,6 +33,8 @@ pub struct Glass {
     #[cfg(windows)]
     shade: u8,
     #[cfg(windows)]
+    pub(crate) lcd_shade: u8,
+    #[cfg(windows)]
     buttons: Option<crate::model::buttons::Buttons>,
     /// The last picture didn't get onto the glass.
     again: bool,
@@ -189,6 +191,7 @@ impl Glass {
             buttons.press(keys, &mut self.rgba);
         }
         out.copy_from_slice(&self.rgba);
+        crate::windows::atlas::shade_lcd(out, self.display(), self.lcd_shade);
         true
     }
 }
@@ -343,6 +346,49 @@ mod tests {
                     reference[start..][..4],
                     "shell {shell}, key {cx},{cz}"
                 );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sticks_preserves_every_shell_pixel_and_only_compensates_the_lcd() {
+        let mut app = App::new(std::env::temp_dir());
+        app.roms = vec!["Demo.gbc".to_owned()];
+        let mut glass = Glass::default();
+        let mut out = vec![0; W * H * 4];
+        for (full, slate) in [(true, false), (true, true), (false, false)] {
+            glass.set_model(full);
+            glass.set_slate(slate);
+            let (x, y, w, h) = glass.display();
+            for (ambient, shell, filter, bright) in [(0, 20, 0, 1.4), (10, 20, 0, 1.4), (10, 3, 4, 0.85)] {
+                glass.set_shade(ambient);
+                let draw = |glass: &mut Glass, out: &mut [u8]| {
+                    assert!(glass.render(&app, shell, filter, bright, 0, out));
+                };
+                draw(&mut glass, &mut out);
+                let close = out.clone();
+                glass.lcd_shade = 10;
+                draw(&mut glass, &mut out);
+                let mut darker = [0, 0];
+                for (i, (a, b)) in close.chunks_exact(4).zip(out.chunks_exact(4)).enumerate() {
+                    assert_eq!(a[3], b[3]);
+                    assert!((0..3).all(|c| b[c] <= a[c]));
+                    let lcd = (x..x + w).contains(&(i % W)) && (y..y + h).contains(&(i / W));
+                    darker[usize::from(lcd)] += usize::from(a != b);
+                }
+                assert_eq!(darker[0], 0, "shell or controls changed in GTA sticks mode");
+                assert!(darker[1] > 1000, "missing LCD compensation");
+                let corrected = out.clone();
+                for shade in [10, 24, 10, 0] {
+                    glass.lcd_shade = shade;
+                    draw(&mut glass, &mut out);
+                    match shade {
+                        10 => assert!(out == corrected),
+                        0 => assert!(out == close),
+                        _ => assert!(out != corrected),
+                    }
+                }
             }
         }
     }

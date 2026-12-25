@@ -1,9 +1,9 @@
-Game DeVIce for Windows, modified 2026-12-24
+Game DeVIce for Windows, modified 2026-12-25
 =============================================
 Windows x64 VISE adaptation of StrawberryEggRoll's Game DeVIce v0.5.1
 https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1
 
-The r14 combined fork includes the controller UI, iFruit icon and built-in
+The combined fork includes the controller UI, iFruit icon and built-in
 skins from Bentley734's Digamma-PC, adapted to use one worker and one set of
 cartridges, saves and clocks. See windows/digamma/NOTICE.txt in the source
 or licenses/windows/digamma/NOTICE.txt in the installed package.
@@ -16,7 +16,7 @@ and textures credited below. The software is licensed under GPL version 3.
 The VISE SDK headers in windows/sdk are by letilav0 (MIT, see sdk/LICENSE).
 The Windows installer uses the cover artwork supplied by Bentley734.
 
-Setup r14.1 includes two optional modified builds of letilav0's VISE 0.9.9
+Setup r15 includes two optional modified builds of letilav0's VISE 0.9.9
 for LMB. Both increase the tick callback capacity to 32. The paging build
 also retains the custom iFruit, controller and CardLoot changes.
 https://github.com/letilav0/VISE/tree/v0.9.9

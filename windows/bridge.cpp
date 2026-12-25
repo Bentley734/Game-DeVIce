@@ -23,6 +23,8 @@ int gd_active();
 int gd_exit_held();
 int gd_sony_active();
 int gd_gta_sticks();
+void gd_phone_ready(int ready);
+void gd_phone_hud(int enable);
 uint64_t gd_frame(unsigned char* rgba, size_t capacity, uint64_t last);
 int gd_icon(unsigned char* rgba, size_t capacity);
 int gd_pc_icon(unsigned char* rgba, size_t capacity);
@@ -40,8 +42,10 @@ vise_handle_t tick_id{}, hud_id{}, pause_id{};
 std::atomic<bool> pause_request{};
 bool from_pause;
 int active_mode, tile_count;
-uint64_t next_registration, started, generation, release_controls;
-uint64_t last_phone_frame;
+uint64_t next_registration, generation, release_controls;
+uint64_t last_display, missing_since;
+bool recovery_hud;
+constexpr uint64_t prop_grace_ms = 1200, display_timeout_ms = 6000;
 bool reported_phone, reported_sony, sticks_free;
 bool shortcut_was_down;
 // -1 selects Ctrl+Shift+G, 0 disables keyboard launch. Both launchers can
@@ -211,14 +215,105 @@ Entity call(uint64_t hash, std::initializer_list<uint64_t> args = {}) {
 uint32_t value(uint64_t hash, std::initializer_list<uint64_t> args = {}) {
     return static_cast<uint32_t>(call(hash, args).lo);
 }
-Entity handset(Entity ped) {
-    const auto model = value(0xC9C4698B309482AEULL, {ped.lo, ped.hi});
-    if (model) for (auto hand : {0x562E4C2A72A20A2FULL, 0xECDA45FE2912BC38ULL}) {
-        auto obj = call(hand, {ped.lo, ped.hi});
-        if (obj && value(0x6DEF2C9A2589560CULL, {obj.lo, obj.hi}) == model) return obj;
+uint32_t float_bits(float v);
+
+// The phone home UI can outlive a hand attachment. Only accept objects of the
+// player's phone model. A spatial match alone never authorizes a screen swap.
+struct Handset {
+    Entity player{}, previous{};
+    uint64_t verified_model = 0, search_at = 0;
+    bool waiting = false, recovered = false;
+
+    void begin() {
+        search_at = 0;
+        waiting = recovered = false;
     }
-    return {};
-}
+    static uint64_t model_of(Entity object) {
+        return object ? call(0x6DEF2C9A2589560CULL, {object.lo, object.hi}).lo : 0;
+    }
+    static bool matches(uint64_t actual, uint64_t expected) {
+        // Some hosts return only the low word of the phone model.
+        return actual && expected && (actual == expected ||
+            ((actual <= UINT32_MAX || expected <= UINT32_MAX) &&
+             static_cast<uint32_t>(actual) == static_cast<uint32_t>(expected)));
+    }
+    static bool attached(Entity obj, Entity ped, uint64_t model) {
+        if (!obj || !value(0xD1F0E9882BD42914ULL, {obj.lo, obj.hi}) ||
+            !matches(model_of(obj), model)) return false;
+        if (!value(0x6B68FAC1EAB5C3ADULL, {obj.lo, obj.hi, ped.lo, ped.hi})) {
+            // Some grips have an intermediate object. Never follow another
+            // character or use a nearby model without a link to this player.
+            const auto parent = call(0x75A99B7EA928EC77ULL, {obj.lo, obj.hi});
+            if (!parent) return false;
+            if (!(parent == ped) &&
+                (!value(0x5C8A0210F5D85AB9ULL, {parent.lo, parent.hi}) ||
+                 !(call(0x75A99B7EA928EC77ULL, {parent.lo, parent.hi}) == ped))) return false;
+        }
+        return static_cast<int32_t>(value(0x05DB53CE80F94EE6ULL, {obj.lo, obj.hi, 0})) > 0;
+    }
+    Entity found(Entity obj, uint64_t model, const char* path = nullptr) {
+        previous = obj;
+        verified_model = model;
+        if (path && !recovered) { log(path, active_mode); recovered = true; }
+        else if (waiting) log("handset reacquired", active_mode);
+        waiting = false;
+        return obj;
+    }
+    Entity find(Entity ped, uint64_t now) {
+        if (!(player == ped)) {
+            *this = {};
+            player = ped;
+        }
+        const auto requested = call(0xC9C4698B309482AEULL, {ped.lo, ped.hi});
+        const auto expected = requested.lo ? requested.lo : verified_model;
+        uint64_t right = 0, left = 0, held = 0;
+        Entity r{}, l{}, item{};
+        if (expected) {
+            r = call(0x562E4C2A72A20A2FULL, {ped.lo, ped.hi});
+            right = model_of(r);
+            if (matches(right, expected)) return found(r, right);
+            l = call(0xECDA45FE2912BC38ULL, {ped.lo, ped.hi});
+            left = model_of(l);
+            if (matches(left, expected)) return found(l, left);
+            if (active_mode == phone_mode) {
+                // Some animations expose the held item through the ped task
+                // rather than a left/right slot. Check the model here too.
+                item = call(0x4B9A8E71926063E3ULL, {ped.lo, ped.hi});
+                held = model_of(item);
+                if (matches(held, expected)) return found(item, held, "handset found via held item");
+                const auto model = matches(verified_model, expected) && verified_model > UINT32_MAX
+                    ? verified_model : expected;
+                if (attached(previous, ped, model))
+                    return found(previous, model, "handset found via verified attachment");
+                if (now >= search_at) {
+                    search_at = now + 250;
+                    // VISE 1.0.2.1 uses two slots for a vector and one pad
+                    // between the model and mission flag in the object query.
+                    const auto pos = call(0x6C660BB25792A0F9ULL, {ped.lo, ped.hi, 0});
+                    if (pos.ok) {
+                        const auto obj = call(0xB6C9BC961EBC05DDULL,
+                            {pos.lo, pos.hi, float_bits(2.5f), model, 0, 0});
+                        if (attached(obj, ped, model))
+                            return found(obj, model, "handset found via nearby player attachment");
+                    }
+                }
+            }
+        }
+        if (!waiting) {
+            char detail[148];
+            const char* why = !requested.ok ? "model query failed" : !expected ? "no phone model" :
+                (right || left || held) ? "model mismatch" : (r || l || item) ?
+                "model unavailable" : "no held phone";
+            auto status = [](Entity e) { return !e.ok ? '?' : e ? '+' : '-'; };
+            std::snprintf(detail, sizeof detail,
+                "waiting: %s, phone=%llx right=%llx left=%llx held=%llx handles=%c%c%c",
+                why, expected, right, left, held, status(r), status(l), status(item));
+            log(detail, active_mode);
+            waiting = true;
+        }
+        return {};
+    }
+} handset;
 
 void capture(bool exiting) {
     // One-frame suppression only. Leave a short Back / accept tail on exit.
@@ -281,17 +376,24 @@ struct Hud {
     uint64_t sequence = 0, source = 0;
     std::atomic<bool> visible{};
     std::atomic<uint64_t> last_draw{}, last_callback{};
+    std::atomic<uint64_t> first{}, drawn{};
     uint64_t requested = 0;
     bool fallback = false;
     void hide() {
         visible = false;
+        first = 0;
         requested = source = 0;
         fallback = false;
+    }
+    bool confirmed() const {
+        const auto start = first.load();
+        return start && drawn.load() >= start;
     }
     bool present(uint64_t now) {
         if (!hud_id.id || fallback) return false;
         if (!requested) requested = now;
-        if (now > std::max(requested, last_draw.load()) + (from_pause ? 3000 : 500)) {
+        const auto latest = confirmed() ? std::max(requested, last_draw.load()) : requested;
+        if (now > latest + (from_pause ? 3000 : 500)) {
             visible = false;
             fallback = true;
             return false;
@@ -300,6 +402,7 @@ struct Hud {
             std::memcpy(rgba, pixels, sizeof rgba);
             source = generation;
             ++sequence;
+            if (!first.load()) first = sequence;
             ReleaseSRWLockExclusive(&lock);
             visible = true;
         }
@@ -331,10 +434,12 @@ void VISE_CALL draw(void*, const vise_draw_api_v1* d) {
         ReleaseSRWLockShared(&hud.lock);
     }
     const float w = std::min(d->viewport_width, d->viewport_height * (enlarged ? 1.f : 0.5f));
-    if (shown && hud.visible && w > 0 &&
+    if (shown && hud.visible && shown >= hud.first.load() && w > 0 &&
         d->draw_canvas(d->ctx, canvas, (d->viewport_width - w) / 2,
-                       d->viewport_height / 2 - w, w, w * 2, 1, 1, 1, 1))
+                       d->viewport_height / 2 - w, w, w * 2, 1, 1, 1, 1)) {
         hud.last_draw = now_ms();
+        hud.drawn = shown;
+    }
 }
 
 uint32_t sprite_hash(const char* name) {
@@ -421,7 +526,13 @@ struct Screen {
     // Frame-generation safe mode can suppress DX12 callbacks even though
     // register_hud succeeded. Use the game's HUD draw on the script thread.
     bool native_hud() {
-        if (active_mode != hud_mode || !ui.ctx || (retire_at && !detach()) || !upload()) return false;
+        if ((active_mode != hud_mode && !(active_mode == phone_mode && recovery_hud)) ||
+            !ui.ctx || (retire_at && !detach()) || !upload()) return false;
+        if (recovery_hud) {
+            const auto def = call(0x92C93F43E72CA7D7ULL);
+            if (!def.ok || (target && def.lo == target) ||
+                !call(0xD72A98A81AAF321EULL, {def.lo}).ok) return false;
+        }
         RECT area{};
         float aspect = 16.f / 9.f;
         if (GetClientRect(GetForegroundWindow(), &area) && area.right > 0 && area.bottom > 0)
@@ -431,10 +542,9 @@ struct Screen {
         const float ratio = zoom ? 1.f : .5f;
         const float w = std::min(1.f, ratio / aspect);
         const float h = std::min(1.f, aspect / ratio);
-        call(0x9F47B86CD5A28148ULL, {image.key, image.sprite, float_bits(.5f), float_bits(.5f),
+        return call(0x9F47B86CD5A28148ULL, {image.key, image.sprite, float_bits(.5f), float_bits(.5f),
              float_bits(w), float_bits(h), 0, 255, 255, 255, 255, 0,
-             float_bits(zoom ? .25f : 0.f), float_bits(1.f), float_bits(zoom ? .75f : 1.f)});
-        return true;
+             float_bits(zoom ? .25f : 0.f), float_bits(1.f), float_bits(zoom ? .75f : 1.f)}).ok;
     }
     bool put(Entity phone) {
         // On fast reopen the same entity can already have a new stock id.
@@ -506,6 +616,7 @@ void finish(uint64_t now, bool put_away = false) {
         owner = nullptr;
     }
     gd_close();
+    recovery_hud = false;
     end_pause();
     log("closed", active_mode);
     active_mode = 0;
@@ -522,8 +633,10 @@ bool start(Tile* tile, uint64_t now) {
     owner = tile;
     active_mode = mode;
     generation = 0;
-    started = now;
-    last_phone_frame = now;
+    last_display = now;
+    missing_since = 0;
+    recovery_hud = false;
+    handset.begin();
     reported_phone = false;
     reported_sony = false;
     sticks_free = false;
@@ -600,29 +713,57 @@ void VISE_CALL tick(void*, double) {
             return;
         }
     }
+    // Keep polling even during a display change. A late attachment takes
+    // priority over the HUD, and a delayed texture bind alone never opens it.
+    Entity phone{};
+    if (owner) {
+        phone = handset.find(ped, now);
+        const bool detached = !phone && screen.detach();
+        if (active_mode == phone_mode) {
+            if (phone) missing_since = 0;
+            else if (!missing_since) missing_since = now;
+            const bool recover = detached && now - missing_since >= prop_grace_ms;
+            if (recover != recovery_hud) {
+                hud.hide();
+                recovery_hud = recover;
+                gd_phone_hud(recover ? 1 : 0);
+                // Discard the outgoing projection including the cached GPU upload.
+                generation = screen.uploaded = 0;
+                reported_phone = false;
+                log(recover ? "no handset, switching to temporary HUD" :
+                              "handset returned, restoring in-hand view", active_mode);
+            }
+        }
+    }
     auto next = gd_frame(pixels, sizeof pixels, generation);
     if (next) generation = next;
     if (!generation) {
-        if (now - started > 6000) { log("frame timeout"); finish(now); }
+        if (now - last_display > display_timeout_ms) { log("frame timeout"); finish(now); }
         return;
     }
     if (owner) {
-        // Tile launches own the physical phone only. A missing prop, pending
-        // bind or temporary upload failure must never spawn a second player.
-        const auto phone = handset(ped);
-        const bool bound = phone && screen.put(phone);
-        if (!phone) screen.detach();
-        // Drive the model from the verified in-hand object, independently of
-        // render-target readback. A missing object resets the pose and camera.
-        if (active_mode == phone_mode) gd_world(api, phone.lo, phone.hi);
+        // The temporary HUD keeps the same owner, emulator and controls.
+        // A staged canvas is not visible until the render callback draws it.
+        bool bound = false;
+        if (recovery_hud) {
+            bound = hud.present(now) ? hud.confirmed() : screen.native_hud();
+        } else if (phone) {
+            bound = screen.put(phone);
+        }
+        if (active_mode == phone_mode) {
+            if (!recovery_hud) gd_world(api, phone.lo, phone.hi);
+            gd_phone_ready(bound ? 1 : 0);
+        }
         if (bound) {
-            last_phone_frame = now;
+            last_display = now;
             if (!reported_phone) {
-                log("phone screen submitted", static_cast<int>(screen.target));
+                if (recovery_hud) log("temporary HUD visible", active_mode);
+                else log("phone screen submitted", static_cast<int>(screen.target));
                 reported_phone = true;
             }
-        } else if (now - last_phone_frame > 6000) {
-            log(phone ? "phone render target timeout" : "phone prop unavailable", active_mode);
+        } else if (now - last_display > display_timeout_ms) {
+            log(recovery_hud ? "temporary HUD unavailable" :
+                phone ? "phone render target timeout" : "phone prop unavailable", active_mode);
             finish(now);
         }
         return;
@@ -639,7 +780,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!vise_host_compatible(host) || !info || !host->register_tick ||
         !host->unregister_tick || !host->invoke_native) return VISE_ERR_ABI_MISMATCH;
     *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, VIEW("Game DeVIce"),
-             VIEW("0.5.1-r14"), VIEW("StrawberryEggRoll / Bentley734")};
+             VIEW("0.5.1-r15"), VIEW("StrawberryEggRoll / Bentley734")};
     static wchar_t path[32768];
     if (!data_path(path)) return VISE_ERR_INTERNAL;
     api = host;
@@ -665,7 +806,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         log("VISE overlay unavailable, using native HUD");
     }
     shortcut_was_down = shortcut_down();
-    log("initialized 0.5.1-r14", tile_count);
+    log("initialized 0.5.1-r15", tile_count);
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
@@ -691,7 +832,9 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     gd_shutdown();
     tick_id = hud_id = pause_id = {};
     active_mode = 0;
+    recovery_hud = false;
     owner = nullptr;
+    handset = {};
     dismissed = nullptr;
     owner_reselected = false;
     from_pause = false;

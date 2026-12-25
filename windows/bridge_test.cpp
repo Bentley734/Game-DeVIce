@@ -17,6 +17,11 @@ uint32_t selected, overlay, display = 42;
 uint32_t destination = 1, pending_bind;
 int hud_sprites;
 bool dead, prop = true, home = true, pause_active, load_fails, no_picture_slots;
+bool ped_item, near_item, attached_to_player, phone_ready;
+bool via_parent, other_player, request_hud, hold_frame;
+int player_opens;
+uint64_t phone_model = 19, item_model = 19;
+int nearby_checks;
 bool defer_bind, reject_target, fail_sprite, silent_bind;
 uint64_t frame_number = 1;
 std::set<std::string> keys;
@@ -30,7 +35,9 @@ void step(uint64_t ms = 16) {
     test_time += ms;
     script(nullptr, ms / 1000.);
     assert(destination == 1);
-    if (running == 1 || running == 3 || running == 5) assert(!hud.visible && !hud.fallback);
+    if (running == 3 || running == 5 || (running == 1 && !recovery_hud))
+        assert(!hud.visible && !hud.fallback);
+    if (recovery_hud) assert(request_hud && running == 1 && overlay == 100 && display != 44);
 }
 vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
     assert(c->size == sizeof(*c));
@@ -40,12 +47,40 @@ vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
         assert(c->arg_count == 4 && c->args[0] == 12 && c->args[1] == 13);
         c->returns[0] = dead;
         break;
-    case 0xC9C4698B309482AEULL: c->returns[0] = 19; break;
+    case 0xC9C4698B309482AEULL: c->returns[0] = phone_model; break;
     case 0x562E4C2A72A20A2FULL: break; // Deliberately use the left hand.
     case 0xECDA45FE2912BC38ULL:
         if (prop) { c->returns[0] = 21; c->returns[1] = 22; }
         break;
-    case 0x6DEF2C9A2589560CULL: c->returns[0] = 19; break;
+    case 0x4B9A8E71926063E3ULL:
+        assert(c->arg_count == 2 && c->args[0] == 12 && c->args[1] == 13);
+        if (ped_item) { c->returns[0] = 21; c->returns[1] = 22; }
+        break;
+    case 0x6C660BB25792A0F9ULL:
+        assert(c->arg_count == 3 && c->args[0] == 12 && c->args[1] == 13);
+        c->returns[0] = 99; c->returns[1] = 77; break;
+    case 0xB6C9BC961EBC05DDULL:
+        assert(c->arg_count == 6 && c->args[0] == 99 && c->args[1] == 77);
+        assert(c->args[2] == float_bits(2.5f) && c->args[3] == 19 && !c->args[4] && !c->args[5]);
+        ++nearby_checks;
+        if (near_item) { c->returns[0] = 21; c->returns[1] = 22; }
+        break;
+    case 0x6B68FAC1EAB5C3ADULL:
+        assert(c->arg_count == 4 && c->args[0] == 21 && c->args[1] == 22);
+        assert(c->args[2] == 12 && c->args[3] == 13);
+        c->returns[0] = attached_to_player; break;
+    case 0x75A99B7EA928EC77ULL:
+        assert(c->arg_count == 2);
+        if (via_parent || other_player) {
+            if (c->args[0] == 21) { c->returns[0] = 71; c->returns[1] = 72; }
+            else { assert(c->args[0] == 71 && c->args[1] == 72);
+                   c->returns[0] = other_player ? 94 : 12; c->returns[1] = 13; }
+        }
+        break;
+    case 0x5C8A0210F5D85AB9ULL:
+        assert(c->arg_count == 2 && c->args[0] == 71 && c->args[1] == 72);
+        c->returns[0] = 1; break;
+    case 0x6DEF2C9A2589560CULL: c->returns[0] = item_model; break;
     case 0xD1F0E9882BD42914ULL: c->returns[0] = 1; break;
     case 0x1C97BB4B57671734ULL:
         assert(c->args[0] == 512 && c->args[1] == 1024 && c->args[2] == 28);
@@ -72,8 +107,9 @@ vise_status_t native(void*, uint64_t hash, vise_native_ctx_v1* c) {
         break;
     case 0x9F47B86CD5A28148ULL:
         assert(c->arg_count == 15 && c->args[0] == c->args[1] + 1000);
-        if (destination == 1) { assert(running == 2); ++hud_sprites; }
-        else assert((running == 1 || running == 3 || running == 5) && prop);
+        if (destination == 1) { assert(running == 2 || (running == 1 && request_hud)); ++hud_sprites; }
+        else assert((running == 1 || running == 3 || running == 5) &&
+                    (prop || ped_item || attached_to_player || via_parent));
         if (fail_sprite) return VISE_ERR_UNAVAILABLE;
         ++native_draws; break;
     case 0xF863094301664992ULL:
@@ -187,16 +223,26 @@ extern "C" int gd_init(const wchar_t* path) {
 extern "C" void gd_shutdown() { ++shutdown_count; }
 extern "C" int gd_open(int mode) {
     if (load_fails) return 0;
-    assert(!running); running = mode; return 1;
+    assert(!running); ++player_opens; request_hud = phone_ready = false; running = mode; return 1;
 }
 extern "C" void gd_close() { running = 0; ++closed; }
 extern "C" int gd_active() { return running != 0; }
 extern "C" int gd_exit_held() { return exit_held; }
 extern "C" int gd_sony_active() { return running == 1; }
 extern "C" int gd_gta_sticks() { return gameplay_sticks; }
+extern "C" void gd_phone_ready(int visible) {
+    assert(running == 1);
+    phone_ready = visible != 0;
+}
+extern "C" void gd_phone_hud(int enabled) {
+    assert(running == 1 && request_hud != (enabled != 0));
+    request_hud = enabled != 0;
+    phone_ready = false;
+    ++frame_number;
+}
 extern "C" uint64_t gd_frame(unsigned char* rgba, size_t n, uint64_t last) {
     assert(n == 512 * 1024 * 4);
-    if (last == frame_number) return 0;
+    if (hold_frame || last == frame_number) return 0;
     rgba[0] = 255; rgba[2] = 32; return frame_number;
 }
 extern "C" int gd_icon(unsigned char* rgba, size_t n) {
@@ -211,7 +257,7 @@ extern "C" int gd_pc_icon(unsigned char* rgba, size_t n) {
 extern "C" void gd_world(const vise_host_api_v1* host, uint64_t lo, uint64_t hi) {
     assert(host == api);
     if (lo || hi) {
-        assert(lo == 21 && hi == 22 && prop && running == 1);
+        assert(lo == 21 && hi == 22 && running == 1 && (prop || ped_item || attached_to_player || via_parent));
         ++world_ticks;
     } else ++resets;
 }
@@ -237,7 +283,8 @@ int main() {
     test_bentley = true; selected = 100; step(); assert(!running && !overlay);
     test_bentley = false; overlay = 77; selected = 101; step(); assert(!running && overlay == 77);
     overlay = 0; load_fails = true; selected = 100; step(); assert(!running && !overlay);
-    load_fails = false; selected = 100; step(); step(); step();
+    load_fails = false; selected = 100; step(); step(); assert(!phone_ready);
+    step(); assert(phone_ready);
     assert(running == 1 && overlay == 100 && display == 44 && world_ticks == 3);
     assert(uploads == 1 && native_draws == 3 && pause_blocked == 12);
     const auto normal = blocked;
@@ -293,7 +340,7 @@ int main() {
     assert(!running && canvas_draws == 2);
     focused = true; home = true; selected = 100; prop = false; step(); step(350);
     render(nullptr, &d); step(600); render(nullptr, &d);
-    assert(canvas_draws == 2 && !hud_sprites && running == 1);
+    assert(canvas_draws == 2 && !hud_sprites && running == 1 && !phone_ready);
     dead = true; step(); assert(!running && !overlay);
     blocked.clear();
     assert(pause_row.on_select(nullptr, pause_id)); step();
@@ -304,7 +351,7 @@ int main() {
     const auto before_wait = world_ticks;
     dead = false; prop = true; selected = 100; no_picture_slots = true; step(); step(310);
     render(nullptr, &d); step(600); render(nullptr, &d);
-    assert(canvas_draws == 3 && running == 1 && world_ticks == before_wait + 3);
+    assert(canvas_draws == 3 && running == 1 && world_ticks == before_wait + 3 && !phone_ready);
     no_picture_slots = false; reject_target = true;
     const auto before_reject = native_draws;
     step(600); reject_target = false; fail_sprite = true; step(600); fail_sprite = false;
@@ -339,8 +386,7 @@ int main() {
     assert(native_draws == before_native + 1 && !hud.visible && running == 2 && hud_sprites == 1);
     test_shortcut = true; step(); test_shortcut = false; step();
     assert(!running);
-    // A missing handset eventually releases player input. It never draws
-    // the tile on either the native HUD or the VISE canvas.
+    // Neither a handset nor a confirmed draw within the timeout.
     prop = false; selected = 100; step(); step(6010); render(nullptr, &d);
     assert(!running && !overlay && canvas_draws == 3 && hud_sprites == 1);
     prop = true;
@@ -386,8 +432,73 @@ int main() {
     step(220);
     selected = 100; step(); step(); step();
     assert(running == 1 && overlay == 100 && display == 44);
+    // Lost hand slots while the same phone stays attached, followed by a
+    // missing prop. Never light a different player's nearby phone.
+    prop = false;
+    attached_to_player = true;
+    step(); assert(phone_ready && display == 44);
+    attached_to_player = false;
+    near_item = true;
+    step(); assert(!phone_ready && display == 92);
+    const auto scans = nearby_checks;
+    step(50); assert(!phone_ready && nearby_checks == scans);
+    ped_item = true; item_model = 98;
+    step(300); assert(!phone_ready && display == 92);
+    item_model = 19;
+    step(); step(); step(); assert(phone_ready && display == 44);
+    // A zero model query can reuse the verified model for this player only.
+    phone_model = 0; step(); assert(phone_ready);
+    phone_model = 19;
+    ped_item = false; step(); assert(!phone_ready && display == 92);
+    // Simulate a new iFruit instance with no left/right handle or cached object.
+    handset = {};
+    attached_to_player = true;
+    step(); step(); step(); assert(phone_ready && display == 44 && nearby_checks > scans);
+    attached_to_player = false;
+    via_parent = true; step(); assert(phone_ready && display == 44);
+    other_player = true; step(); assert(!phone_ready && display == 92);
+    via_parent = other_player = near_item = false;
+    finish(test_time); step(510);
+
+    // Reproduce four consecutive tile launches without a phone in either
+    // hand. Do not start playback on a stale frame or a staged canvas.
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const auto opens = player_opens;
+        selected = 100; step(); step(1100);
+        assert(!phone_ready && !request_hud);
+        hold_frame = true; step(110);
+        assert(request_hud && !phone_ready && !hud.visible && !generation);
+        hold_frame = false; step(); assert(hud.visible && !phone_ready);
+        render(nullptr, &d); step();
+        assert(phone_ready && recovery_hud && running == 1 && overlay == 100);
+        for (int i = 0; i < 16; ++i) { step(400); render(nullptr, &d); }
+        assert(phone_ready && running == 1 && player_opens == opens + 1);
+        // A real phone may arrive mid-session. Wait for the worker's new
+        // projection, then do the normal three-frame display warm-up.
+        hold_frame = true; prop = true; step();
+        assert(!request_hud && !hud.visible && !phone_ready && display == 92);
+        hold_frame = false; step(); step(); step();
+        assert(phone_ready && display == 44 && player_opens == opens + 1);
+        prop = false; step(); step(1250);
+        assert(!phone_ready && display == 92 && hud.visible);
+        render(nullptr, &d); step(); assert(phone_ready);
+        running = 0; step(); render(nullptr, &d);
+        assert(!hud.visible && !active_mode && !overlay && display == 92);
+        step(510);
+    }
+    // No VISE draw callback. Only a successful native sprite can unpause.
+    selected = 100; step(); step(1250);
+    fail_sprite = true; step(510);
+    assert(!phone_ready && hud.fallback && running == 1);
+    fail_sprite = false; step();
+    assert(phone_ready && !hud.visible && recovery_hud);
+    home = false; step(); assert(!running && !overlay && !recovery_hud);
+    home = true; step(510);
+    // Digamma still only binds the actual handset.
+    selected = 102; step(); step(1400); assert(running == 5 && !recovery_hud);
+    prop = true; step(); step(); step(); assert(display == 44);
     vise_plugin_shutdown(&host);
     assert(!running && display == 92 && !overlay && allocated == deallocated);
     assert(removed == 5 && shutdown_count == 2);
-    std::puts("PASS: VISE ABI, phone-only tiles, delayed binds, model ticks, failed uploads, HUD, pause, put away, re-open, restore and shutdown.");
+    std::puts("PASS: VISE ABI, phone recovery, delayed binds, model ticks, failed uploads, HUD, pause, put away, re-open, restore and shutdown.");
 }

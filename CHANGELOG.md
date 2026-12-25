@@ -1,5 +1,12 @@
 # Changelog
 
+## Windows 0.5.1-r15
+
+- The shell and hands now use the same lighting with GTA sticks on and off. Camera brightness compensation applies only to the LCD. The close-up view and saved screen brightness stay unchanged.
+- Game Boy Color now looks for the iFruit attached to the player if it cannot find the phone in either hand. After 1.2 seconds without a phone, the same cartridge opens on the HUD and moves back into your hands when the phone returns. Gameplay and audio wait for a working display. A failed launch leaves Quick Resume intact.
+- Set **Height (off)** and **Height (on)** independently from Original to Eye level. The close-up starts at Original and preserves the previous LCD framing at tight zooms.
+- Added **Hold distance** for GTA sticks on. Choose 24, 28, 32 (default), 36 or 40 cm. At longer distances the shoulders can rotate forward to keep both hands aligned with the controls on the Color and Slate.
+
 ## Windows setup 0.5.1-r14.1
 
 - Added an optional LMB repair for the mismatched shell rim when VISE ran out of tick callbacks before the stream loader could start. Select **Apply LMB shell fix (32 slots)** on the full 3D model review screen.

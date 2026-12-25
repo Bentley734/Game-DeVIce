@@ -34,8 +34,20 @@ const PLAYER: usize = 0x0AB5_6E38;
 const SKELETON_OF: usize = 0xA8;
 const SIZE: usize = 0x40 + 0x1C;
 
-/// From the eyes to the Game Boy (metres), and how far below straight ahead it is held (radians).
-const FAR: f32 = 0.32;
+/// From the eyes to the centre of the shell, in metres along its viewing direction.
+pub(crate) const DISTANCES: [(&str, f32); 5] = [
+    ("24 cm", 0.24),
+    ("28 cm", 0.28),
+    ("32 cm", 0.32),
+    ("36 cm", 0.36),
+    ("40 cm", 0.40),
+];
+pub(crate) const DEFAULT_DISTANCE: usize = 2;
+const BASE_DISTANCE: f32 = DISTANCES[DEFAULT_DISTANCE].1;
+/// Allow a small forward turn of each collarbone at longer distances.
+const SHOULDER_LIMIT: f32 = 18.0_f32.to_radians();
+/// Default close-up and fallback before a new handheld session is ready.
+pub(crate) const ORIGINAL_HOLD: (usize, usize) = (0, DEFAULT_DISTANCE);
 const DOWN: f32 = 0.663;
 /// Angle below the eye line. Zero puts the centre of the shell at eye height.
 pub(crate) const HEIGHTS: [(&str, f32); 5] = [
@@ -322,6 +334,8 @@ struct Live {
     eye: Option<(V, [f32; 2])>,
     /// Angle below eye level, shared by the shell, both wrists and the controls.
     pitch: f32,
+    /// Smoothed eye-to-shell distance before converting to the character's skeleton units.
+    distance: f32,
     /// How much each way to hold it counts.
     holds: [f32; HOLD_COUNT],
     /// Per side: how much each thumb pose counts in each hold, and how far the index finger is down.
@@ -335,7 +349,8 @@ impl Default for Live {
     fn default() -> Self {
         let mut rest = [0.0; POSES];
         rest[0] = 1.0;
-        Self { last: Instant::now(), part: 0.0, eye: None, pitch: DOWN, holds: [1.0, 0.0, 0.0], thumbs: [[rest; HOLD_COUNT]; 2], index: [0.0; 2], shown: [0.0; 12] }
+        Self { last: Instant::now(), part: 0.0, eye: None, pitch: DOWN, distance: BASE_DISTANCE,
+            holds: [1.0, 0.0, 0.0], thumbs: [[rest; HOLD_COUNT]; 2], index: [0.0; 2], shown: [0.0; 12] }
     }
 }
 
@@ -446,16 +461,17 @@ fn held_level(ahead: [f32; 2], up: V, pitch: f32) -> M {
 }
 
 impl Live {
-    /// Move along the same viewing arc as the screen turns. Interpolate before
-    /// solving either arm so that a held button stays under the thumb throughout.
-    fn aim(&mut self, eyes: V, ahead: [f32; 2], up: V, distance: f32, height: usize, change: f32) -> (M, V) {
-        let target = HEIGHTS[height].1;
-        self.pitch += (target - self.pitch) * change;
-        if (self.pitch - target).abs() < 1e-5 {
-            self.pitch = target;
-        }
+    /// Ease both coordinates before solving either arm so held buttons stay
+    /// under the thumbs while the player raises or extends the handheld.
+    fn aim(&mut self, eyes: V, ahead: [f32; 2], up: V, scale: f32, (height, distance): (usize, usize), change: f32) -> (M, V) {
+        let ease = |current: f32, target: f32| {
+            let next = current + (target - current) * change;
+            if (next - target).abs() < 1e-5 { target } else { next }
+        };
+        self.pitch = ease(self.pitch, HEIGHTS[height].1);
+        self.distance = ease(self.distance, DISTANCES[distance].1);
         let toy = held_level(ahead, up, self.pitch);
-        (toy, add(eyes, times(toy[1], distance)))
+        (toy, add(eyes, times(toy[1], self.distance * scale)))
     }
 }
 
@@ -502,6 +518,35 @@ impl Arm {
         (turned, add(add(base.1, turn(&base.0, self.clavicle.place)), turn(&turned, self.upper.place)))
     }
 
+    /// Rotate towards a distant wrist only as far as needed to keep the elbow
+    /// bent. Work in the collarbone parent's space so the same solve works on
+    /// either side, including when the torso turns. Bone lengths never change.
+    fn reaching_shoulder(&self, base: &(M, V), wrist: V, radius: f32, extra: f32) -> (Q, (M, V)) {
+        let rest = self.clavicle.turn;
+        let radius = radius - 0.003;
+        let normal = self.shoulder(base);
+        let delta = sub(wrist, normal.1);
+        if extra <= 0.0 || dot(delta, delta) <= radius * radius {
+            return (rest, normal);
+        }
+        let pivot = add(base.1, turn(&base.0, self.clavicle.place));
+        let goal = base.0.map(|axis| dot(axis, sub(wrist, pivot)));
+        let bone = turn(&matrix(rest), self.upper.place);
+        let length = dot(bone, bone).sqrt();
+        let far = dot(goal, goal).sqrt();
+        if length < 1e-5 || far < 1e-5 {
+            return (rest, normal);
+        }
+        // The law of cosines gives the angle at the root of the collarbone
+        // when the wrist is just within reach of the upper arm and forearm.
+        let angle = (dot(bone, goal) / (length * far)).clamp(-1., 1.).acos();
+        let limit = (length * length + far * far - radius * radius) / (2. * length * far);
+        let bend = (angle - limit.clamp(-1., 1.).acos()).clamp(0., SHOULDER_LIMIT.min(extra / length));
+        let q = product(about(times(unit(cross(bone, goal)), bend)), rest);
+        let turned = mul(&base.0, &matrix(q));
+        (q, (turned, add(pivot, turn(&turned, self.upper.place))))
+    }
+
     /// Where the hand is on the Game Boy when each hold counts this much.
     fn grasp(&self, shares: &[f32; HOLD_COUNT]) -> Grasp {
         let all = || self.holds.iter().zip(*shares);
@@ -510,8 +555,7 @@ impl Arm {
     }
 
     /// Leads the hand to the Game Boy at `toy` (its turn and the middle of its front).
-    fn lead(&self, base: &(M, V), toy: &(M, V), (at, turned, elbow): &Grasp) -> Reached {
-        let (clavicle, start) = self.shoulder(base);
+    fn lead(&self, (clavicle, start): (M, V), toy: &(M, V), (at, turned, elbow): &Grasp) -> Reached {
         let mut shoulder = start;
         let (mut t, mut c) = *toy;
         if self.left {
@@ -625,10 +669,10 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
     let up = UP.each_ref().map(|x| f32::from_bits(x.load(Ordering::Relaxed)));
     let eyes = add(eye, times([ahead[0] * EYES[0], ahead[1] * EYES[0], EYES[1]], k));
     #[cfg(windows)]
-    let height = crate::windows::hold_height();
+    let position = crate::windows::hold_position();
     #[cfg(not(windows))]
-    let height = 0;
-    let at = live.aim(eyes, ahead, up, FAR * k, height, change);
+    let position = ORIGINAL_HOLD;
+    let at = live.aim(eyes, ahead, up, k, position, change);
 
     // Which keys the fingers show.
     let now = DOWN_NOW.load(Ordering::Relaxed) | PRESSED.swap(0, Ordering::Relaxed);
@@ -645,7 +689,7 @@ unsafe fn lay(h: &Host, rig: &Rig, live: &mut Live) {
         quick: 1.0 - (-seconds / PRESS).exp(),
         carries: usize::from(LEFT.load(Ordering::Relaxed)),
     };
-    pose_arms(rig, live, &bases, shoulders, at, input, |slot, q, place| {
+    pose_arms(rig, live, &bases, at, input, |slot, q, place| {
         // SAFETY: all slots come from this validated rig, on its own pose job.
         unsafe { pose.put(slot, q, place, part) }
     });
@@ -669,7 +713,6 @@ fn pose_arms(
     rig: &Rig,
     live: &mut Live,
     bases: &[(M, V); 2],
-    shoulders: [V; 2],
     mut at: (M, V),
     input: GripInput,
     mut put: impl FnMut(usize, Q, Option<V>),
@@ -677,21 +720,27 @@ fn pose_arms(
     let GripInput { hold, keys, quick, carries, .. } = input;
     let k = 1.0 / rig.size;
     let grasps = rig.arms.each_ref().map(|arm| arm.grasp(&live.holds));
-    let centres = std::array::from_fn(|side| {
+    let offsets: [V; 2] = std::array::from_fn(|side| {
         let wrist = grasps[side].0;
         let offset = if rig.arms[side].left { mirrored(wrist) } else { wrist };
-        sub(shoulders[side], turn(&at.0, offset))
+        turn(&at.0, offset)
     });
     let radii = rig.arms.each_ref().map(|arm| max_reach(arm.fore.place[0], arm.hand.place[0]));
+    let extra = (live.distance - BASE_DISTANCE) * k;
+    let shoulders = [0, 1].map(|i| {
+        rig.arms[i].reaching_shoulder(&bases[i], add(at.1, offsets[i]), radii[i], extra)
+    });
+    let centres = [0, 1].map(|i| sub(shoulders[i].1.1, offsets[i]));
     at.1 = shared_target(at.1, centres, radii);
     // Feed any remaining reach error from the carrying hand into the second arm.
     for side in [carries, 1 - carries] {
         let arm = &rig.arms[side];
-        let r = arm.lead(&bases[side], &at, &grasps[side]);
+        let (collar, shoulder) = shoulders[side];
+        let r = arm.lead(shoulder, &at, &grasps[side]);
         let to = |parent: &M, m: &M| quat(&from(parent, m));
         let wrist = to(&r.fore, &r.hand);
         {
-            put(arm.clavicle.slot, arm.clavicle.turn, Some(arm.clavicle.place));
+            put(arm.clavicle.slot, collar, Some(arm.clavicle.place));
             put(arm.upper.slot, to(&r.clavicle, &r.upper), Some(arm.upper.place));
             put(arm.fore.slot, to(&r.upper, &r.fore), Some(arm.fore.place));
             put(arm.hand.slot, wrist, Some(arm.hand.place));
@@ -1039,7 +1088,7 @@ mod tests {
             let shoulder = a.shoulder(&base).1;
             // Somewhere within reach, turned a little.
             let toy = (matrix(whole([-0.3, 0.05, 0.02, 0.95])), add(shoulder, [if left { 0.15 } else { -0.15 }, 0.33, -0.05]));
-            let r = a.lead(&base, &toy, &grasp());
+            let r = a.lead(a.shoulder(&base), &toy, &grasp());
             let side = if left { mirrored(grasp().0) } else { grasp().0 };
             assert!(near(r.wrist, add(toy.1, turn(&toy.0, side)), 1e-4), "{left}: {:?}", r.wrist);
             for m in [r.upper, r.fore, r.hand] {
@@ -1057,7 +1106,7 @@ mod tests {
         let hands = [false, true].map(|left| {
             let a = arm(left);
             let base = (matrix([0.0, 0.0, 0.0, 1.0]), [0.0, 0.36, 0.29]);
-            a.lead(&base, &toy, &grasp()).hand
+            a.lead(a.shoulder(&base), &toy, &grasp()).hand
         });
         assert!(near(hands[0][0], mirrored(hands[1][0]), 1e-4) && near(hands[0][1], mirrored(hands[1][1]), 1e-4));
     }
@@ -1082,16 +1131,16 @@ mod tests {
         let eyes = [0.12, -0.20, 0.63];
         let ahead = [0.6, 0.8];
         let up = unit([0.1, -0.2, 1.0]);
-        let normal = live.aim(eyes, ahead, up, FAR, 0, 1.0);
+        let normal = live.aim(eyes, ahead, up, 1.0, ORIGINAL_HOLD, 1.0);
         assert_eq!(normal.0, held_level(ahead, up, DOWN));
         let mut prev = normal.1;
         for height in [DEFAULT_HEIGHT, 0] {
             for frame in 0..90 {
-                let (shell, at) = live.aim(eyes, ahead, up, FAR, height, 1.0 - (-1.0 / (60.0 * CHANGE)).exp());
+                let (shell, at) = live.aim(eyes, ahead, up, 1.0, (height, DEFAULT_DISTANCE), 1.0 - (-1.0 / (60.0 * CHANGE)).exp());
                 let dz = at[2] - prev[2];
                 assert!(dz.abs() < 0.025 && if height > 0 { dz >= 0.0 } else { dz <= 0.0 });
                 if frame == 0 { assert!(dz.abs() > 0.01); }
-                assert!(near(sub(at, eyes), times(shell[1], FAR), 1e-6));
+                assert!(near(sub(at, eyes), times(shell[1], BASE_DISTANCE), 1e-6));
                 assert!(dot(shell[0], up).abs() < 1e-5);
                 prev = at;
             }
@@ -1103,12 +1152,45 @@ mod tests {
             }
         }
         for height in 1..HEIGHTS.len() {
-            let (shell, at) = live.aim(eyes, ahead, up, FAR, height, 1.0);
+            let (shell, at) = live.aim(eyes, ahead, up, 1.0, (height, DEFAULT_DISTANCE), 1.0);
             assert!(at[2] > prev[2] && at[2] <= eyes[2]);
-            assert!(near(sub(at, eyes), times(shell[1], FAR), 1e-6));
+            assert!(near(sub(at, eyes), times(shell[1], BASE_DISTANCE), 1e-6));
             prev = at;
         }
         assert_eq!(prev[2], eyes[2]);
+    }
+
+    #[test]
+    fn distance_eases_along_the_viewing_direction_and_returns_to_the_close_up() {
+        let eyes = [0.12, -0.2, 0.63];
+        let ahead = [0.6, 0.8];
+        let up = [0.0, 0.0, 1.0];
+        let change = 1.0 - (-1.0 / (60.0 * CHANGE)).exp();
+        for size in [1.027, 0.942] {
+            let mut live = Live::default();
+            let original = live.aim(eyes, ahead, up, 1.0 / size, ORIGINAL_HOLD, 1.0);
+            for height in 0..HEIGHTS.len() {
+                for distance in [0, 4, 1, 3, 2] {
+                    let target = DISTANCES[distance].1;
+                    let mut prev = live.distance;
+                    for _ in 0..90 {
+                        let (shell, centre) = live.aim(eyes, ahead, up, 1.0 / size, (height, distance), change);
+                        let d = live.distance;
+                        assert!((d - target).abs() <= (prev - target).abs());
+                        assert!((d - prev).abs() < 0.026);
+                        assert!(near(sub(centre, eyes), times(shell[1], d / size), 1e-6));
+                        prev = d;
+                    }
+                    assert_eq!(live.pitch, HEIGHTS[height].1);
+                    assert_eq!(live.distance, target);
+                }
+            }
+            live.aim(eyes, ahead, up, 1.0 / size, (HEIGHTS.len() - 1, 0), 1.0);
+            for _ in 0..90 {
+                live.aim(eyes, ahead, up, 1.0 / size, ORIGINAL_HOLD, change);
+            }
+            assert_eq!(live.aim(eyes, ahead, up, 1.0 / size, ORIGINAL_HOLD, change), original);
+        }
     }
 
     #[test]
@@ -1230,7 +1312,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn walking_keeps_both_hands_on_the_slate_at_every_hold_height() {
+    fn walking_keeps_both_hands_on_the_slate_at_every_height_and_distance() {
         check_walking_grip(true);
     }
 
@@ -1254,35 +1336,48 @@ mod tests {
                     live.holds[hold] = 1.0;
                     let mut corrected = false;
                     live.pitch = DOWN;
-                    for frame in 0..96 * (HEIGHTS.len() + 1) {
+                    let combinations = HEIGHTS.len() * DISTANCES.len();
+                    // At each setting, test a long stride, a normal stride and
+                    // a lower, reclined seated pose with slight torso movement.
+                    for frame in 0..144 * (combinations + 1) {
+                        let phase_frame = frame % 144;
+                        let seated = phase_frame >= 96;
                         let phase = frame as f32 * std::f32::consts::TAU / 48.0;
                         let (s, c) = phase.sin_cos();
                         // Shoulder swing, head bob and a delayed, turning aim. Exaggerate the
                         // long stride so the far wrist would slide if solved independently.
-                        let base = (matrix(about([0.06 * c, 0.08 * s, 0.44 * s])), [0.04 * s, 0.03 * c, 0.02 * s]);
+                        let base = if seated {
+                            (matrix(about([0.19 + 0.02 * c, 0.02 * s, 0.08 * s])), [0., -0.10, -0.31])
+                        } else {
+                            (matrix(about([0.06 * c, 0.08 * s, 0.44 * s])), [0.04 * s, 0.03 * c, 0.02 * s])
+                        };
                         let bases = [base; 2];
-                        let shoulders = rig.arms.each_ref().map(|a| a.shoulder(&base).1);
-                        let yaw = 0.31 * c;
+                        let yaw = if seated { -0.08 * s } else { 0.31 * c };
                         let ahead = [yaw.sin(), yaw.cos()];
                         let up = unit([0.06 * s, 0.03 * c, 1.0]);
                         let normal = [0.065 * c, 0.51 + 0.10 * s, 0.03 * c];
-                        let distance = FAR / rig.size;
+                        let distance = BASE_DISTANCE / rig.size;
                         // Check one ordinary, reachable stride as well as a stretch to the arm limit.
-                        let eyes = if frame % 96 < 48 {
+                        let eyes = if seated {
+                            add(base.1, turn(&base.0, [0., 0.055, 0.22]))
+                        } else if phase_frame < 48 {
                             sub(normal, times(held_level(ahead, up, DOWN)[1], distance))
                         } else {
                             add(base.1, [0.0, 0.025, 0.22])
                         };
-                        // Raise through every setting and lower mid-stride, keeping the keys held.
-                        let height = (frame / 96) % HEIGHTS.len();
-                        let aim = live.aim(eyes, ahead, up, distance, height, 1.0 - (-1.0 / (60.0 * CHANGE)).exp());
+                        // Walk through every pair, then switch back to the close-up, holding the keys.
+                        let step = frame / 144;
+                        let position = if step == combinations { ORIGINAL_HOLD } else {
+                            (step % HEIGHTS.len(), step / HEIGHTS.len())
+                        };
+                        let aim = live.aim(eyes, ahead, up, 1.0 / rig.size, position, 1.0 - (-1.0 / (60.0 * CHANGE)).exp());
                         let input = GripInput {
                             hold, keys, quick: 1.0 - (-1.0 / (60.0 * PRESS)).exp(), carries,
                             #[cfg(windows)]
                             slate: _slate,
                         };
                         let mut bones = [Bone::default(); 48];
-                        pose_arms(&rig, &mut live, &bases, shoulders, aim, input, |slot, turn, place| {
+                        pose_arms(&rig, &mut live, &bases, aim, input, |slot, turn, place| {
                             bones[slot] = Bone { slot, turn, place: place.unwrap() };
                         });
                         if frame < 24 {
@@ -1295,9 +1390,24 @@ mod tests {
                         });
                         let (shell, origin) = child(hands[carries], bones[rig.held[carries].slot]);
                         let centre = sub(origin, turn(&shell, times(ORIGIN, 1.0 / rig.size)));
-                        if frame % 96 >= 48 {
-                            assert!(near(centre, aim.1, 0.00005), "height {height} missed during a normal stride");
-                            if height == HEIGHTS.len() - 1 && frame % 96 == 95 {
+                        for arm in &rig.arms {
+                            let joint = bones[arm.clavicle.slot];
+                            let root = child(base, joint);
+                            let start = child(root, bones[arm.upper.slot]).1;
+                            let span = sub(start, root.1);
+                            assert!((dot(span, span).sqrt() - 0.18).abs() < 1e-5);
+                            assert!(joint.turn[3] >= (SHOULDER_LIMIT * 0.5).cos() - 1e-6);
+                            if live.distance <= BASE_DISTANCE {
+                                assert_eq!(joint.turn, arm.clavicle.turn);
+                            }
+                        }
+                        if phase_frame >= 48 {
+                            assert!(near(centre, aim.1, 0.00005), "hold {position:?} missed: profile {profile}, frame {frame}, seated {seated}, error {:?}", sub(centre, aim.1));
+                            if seated {
+                                let d = sub(centre, eyes);
+                                assert!((dot(d, d).sqrt() * rig.size - DISTANCES[position.1].1).abs() < 0.00005);
+                            }
+                            if position.0 == HEIGHTS.len() - 1 && matches!(phase_frame, 95 | 143) {
                                 assert!((centre[2] - eyes[2]).abs() < 0.00005, "shell below eye level");
                             }
                         }

@@ -1,4 +1,4 @@
-Game DeVIce for Windows, modified 2026-12-25
+Game DeVIce for Windows, modified 2026-12-26
 =============================================
 Windows x64 VISE adaptation of StrawberryEggRoll's Game DeVIce v0.5.1
 https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1
@@ -16,7 +16,7 @@ and textures credited below. The software is licensed under GPL version 3.
 The VISE SDK headers in windows/sdk are by letilav0 (MIT, see sdk/LICENSE).
 The Windows installer uses the cover artwork supplied by Bentley734.
 
-Setup r15.1 includes two optional modified builds of letilav0's VISE 0.9.9
+Setup r15.1-continued3 includes two optional modified builds of letilav0's VISE 0.9.9
 for LMB. Both increase the tick callback capacity to 32. The paging build
 also retains the custom iFruit, controller and CardLoot changes.
 https://github.com/letilav0/VISE/tree/v0.9.9
@@ -30,6 +30,10 @@ Creative Commons Attribution 4.0 International (CC BY 4.0)
 https://creativecommons.org/licenses/by/4.0/
 The Windows port reduces and scales the mesh, combines the materials,
 animates the controls and maps the live emulator picture onto the LCD.
+
+This revision adds a verified renderer profile for stock Vodka Continued
+1.1.1 and expanded display support for the matching Real iPhone model.
+The phone replacement itself is not included.
 
 The original credits and terms follow.
 

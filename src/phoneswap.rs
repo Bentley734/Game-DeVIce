@@ -74,9 +74,37 @@ struct Layout {
     glass: usize,
     // The vertex count can be lower than the number of meshlet vertex places.
     vertices: Option<&'static [usize]>,
+    // For a donor whose index data must stay untouched. Only mount the
+    // handheld on the expanded display, with these exact VB lengths.
+    #[cfg(windows)]
+    panel_only: Option<&'static [usize]>,
 }
 
-const EIGHT: Layout = Layout { offset: 0x290, parts: &PARTS, glass: 2, vertices: None };
+const EIGHT: Layout = Layout {
+    offset: 0x290, parts: &PARTS, glass: 2, vertices: None,
+    #[cfg(windows)]
+    panel_only: None,
+};
+
+// Real iPhone prop_am_smartphone_01a.zft (597720f917df). It has the
+// stock phone's model key but a different meshlet table at all three LODs.
+#[cfg(windows)]
+const IPHONE: Layout = Layout {
+    offset: 0x290,
+    parts: &[
+        ((9, 1026, 742), Part::Body(0)),
+        ((2, 208, 85), Part::Gone),
+        ((1, 2, 4), Part::Glass),
+        ((3, 328, 207), Part::Body(1)),
+        ((1, 66, 30), Part::Gone),
+        ((1, 2, 4), Part::Glass),
+        ((1, 64, 38), Part::Body(2)),
+        ((1, 2, 4), Part::Glass),
+    ],
+    glass: 2,
+    vertices: Some(&[934, 164, 4, 512, 74, 4, 101, 4]),
+    panel_only: Some(&[30016, 6688, 272, 16512, 3088, 272, 3360, 272]),
+};
 
 // This handset combines the shell and trim at each of its three detail levels.
 #[cfg(windows)]
@@ -92,7 +120,12 @@ const SIX: Layout = Layout {
     ],
     glass: 1,
     vertices: Some(&[2326, 81, 1492, 44, 782, 36]),
+    panel_only: None,
 };
+
+fn part_counts(c: usize) -> Counts {
+    (c & 0xffff, c >> 16 & 0xffff, c >> 40)
+}
 
 impl Layout {
     fn at(&self, geometry: usize, i: usize) -> usize {
@@ -102,12 +135,42 @@ impl Layout {
     fn check_part(&self, h: &Host, geometry: usize, i: usize) -> Result<usize, String> {
         let at = self.at(geometry, i);
         let c = rd(h, at + 8).ok_or_else(|| format!("cannot read part {i}"))?;
-        let have = (c & 0xffff, c >> 16 & 0xffff, c >> 40);
+        let have = part_counts(c);
         let expected = self.parts[i].0;
         if have != expected {
             return Err(format!("part {i} at +{:#x} expected {expected:?}, saw {have:?}", at - geometry));
         }
         Ok(at)
+    }
+
+    #[cfg(windows)]
+    fn expanded(&self, h: &Host, screen: usize) -> Result<bool, String> {
+        let descriptor = rd(h, screen + 0xe0 + 8).ok_or("missing screen descriptor")?;
+        let expanded = part_counts(descriptor) == mounted::COUNTS;
+        if self.panel_only.is_some() && !expanded {
+            return Err("Real iPhone requires the expanded GameDevice screen".into());
+        }
+        Ok(expanded)
+    }
+}
+
+#[cfg(windows)]
+fn donor_shape(part: Part, pts: &[[f32; 3]]) -> bool {
+    if pts.iter().flatten().any(|x| !x.is_finite() || x.abs() > 0.2) {
+        return false;
+    }
+    let span = |k: usize| {
+        let (lo, hi) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p[k]), hi.max(p[k]))
+        });
+        hi - lo
+    };
+    match part {
+        Part::Body(_) | Part::Glass => {
+            (0.04..=0.12).contains(&span(0)) && (0.09..=0.22).contains(&span(2))
+                && (matches!(part, Part::Glass) || (0.002..=0.04).contains(&span(1)))
+        }
+        Part::Gone => true,
     }
 }
 
@@ -605,11 +668,16 @@ impl Colour {
 }
 
 impl Swap {
-    fn layout(&self, _h: &Host) -> &'static Layout {
+    fn layout(&self, _h: &Host, _geometry: usize) -> &'static Layout {
         #[cfg(windows)]
-        if let Some(arch) = self.phone.and_then(|e| rd(_h, e + 0x20)).filter(|a| ptr_ok(*a))
-            && rd(_h, arch + 0x60) == Some(0xf16c_7bad_368c_5ade) {
-            return &SIX;
+        if let Some(arch) = self.phone.and_then(|e| rd(_h, e + 0x20)).filter(|a| ptr_ok(*a)) {
+            match rd(_h, arch + 0x60) {
+                Some(0xf16c_7bad_368c_5ade) => return &SIX,
+                Some(0x27ff_07a6_69b1_98f4)
+                    if rd(_h, IPHONE.at(_geometry, 0) + 8).map(part_counts) == Some(IPHONE.parts[0].0)
+                    => return &IPHONE,
+                _ => {}
+            }
         }
         &EIGHT
     }
@@ -625,7 +693,7 @@ impl Swap {
             let header = next(slot)?;
             Some(next(header + 0x18)? == next(header + 0x38)?)
         };
-        let layout = self.layout(h);
+        let layout = self.layout(h, geometry);
         let mut shared = true;
         for (i, &(_, part)) in layout.parts.iter().enumerate() {
             let at = layout.check_part(h, geometry, i)?;
@@ -636,7 +704,7 @@ impl Swap {
         }
         let (_, screen) = picture_of(h, self.phone.ok_or("handset missing")?)?;
         shared &= direct(screen + 0xE0 + 0x28).ok_or("missing screen allocation")?;
-        if rd(h, screen + 0xE0 + 8).is_some_and(|c| (c & 0xffff) == mounted::COUNTS.0) {
+        if layout.expanded(h, screen)? {
             shared &= direct(screen + 0xE0).ok_or("missing screen triangles")?;
         }
         Ok(shared)
@@ -778,7 +846,7 @@ impl Swap {
         let next = |a: usize| rd(h, a).filter(|v| ptr_ok(*v));
         let geometry = next(handler + 8).and_then(|root| next(root + 0x10)).ok_or("the phone's model isn't there yet")?;
         // Everything is read and made first, so that nothing changes unless all of it can.
-        let layout = self.layout(h);
+        let layout = self.layout(h, geometry);
         let mut found = Vec::with_capacity(layout.parts.len());
         for (i, &(counts, part)) in layout.parts.iter().enumerate() {
             let at = layout.check_part(h, geometry, i)?;
@@ -790,6 +858,12 @@ impl Swap {
                 return Err(format!("part {i} expected {} vertices, saw {n}", expected[i]));
             }
             let pts = points(&raw, n).ok_or_else(|| format!("part {i}: unknown axis mode"))?;
+            #[cfg(windows)]
+            if let Some(sizes) = layout.panel_only
+                && (raw.len() != sizes[i] || !donor_shape(part, &pts))
+            {
+                return Err(format!("part {i}: unexpected Real iPhone vertices"));
+            }
             found.push((counts, part, data, vertices, raw, pts));
         }
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -830,8 +904,7 @@ impl Swap {
         #[cfg(windows)]
         {
             let (_, screen) = picture_of(h, self.phone.ok_or("handset missing")?)?;
-            let c = rd(h, screen + 0xE0 + 8).ok_or("missing screen descriptor")?;
-            if (c & 0xffff, c >> 16 & 0xffff, c >> 40) == mounted::COUNTS {
+            if layout.expanded(h, screen)? {
                 let mut hide = Vec::with_capacity(found.len());
                 for (i, (_, _, _, vertices, raw, pts)) in found.into_iter().enumerate() {
                     let at = layout.check_part(h, geometry, i)?;
@@ -841,7 +914,11 @@ impl Swap {
                     p.attach(h, next(at + 0x28).ok_or("missing handset vertices")?)?;
                     hide.push(p);
                 }
-                return self.mount(h, screen, pad, lens, hide);
+                self.mount(h, screen, pad, lens, hide)?;
+                if layout.panel_only.is_some() {
+                    h.log(LogLevel::Info, "Real iPhone verified, handheld mounted on expanded display");
+                }
+                return Ok(());
             }
         }
         let tint = self.shell_tint();

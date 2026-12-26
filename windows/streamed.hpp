@@ -21,6 +21,12 @@ struct Build {
 // These entries are private, build-specific functions, not a stable Rust
 // ABI. Derive nothing from the filename. An unknown build gets no calls.
 inline constexpr Build builds[] = {
+    // Stock Continued 1.1.1, title 1.0.2.1. All three vertex editors use
+    // the same filled(Windows, memory, len) as the geometry-v1 build.
+    // Validate the entire image and loaded routine before using this row.
+    {"Vodka Continued 1.1.1 stock", 40763392, 0x9DD020, 0x81F, 0x2649DA0,
+     "6f61e79bbba9353613f206ed05c78e200d4d56f3ad1a351ea3d859d420bea131",
+     "7b86657a05e32278b13c4efa4d645f834d95a9f94d2831cac2a073c3a5316ef1"},
     // Continued 1.0.2 uses the same three vertex editor callbacks as
     // VODKA 0.9.2. Builds exporting the v1 interface take that path first.
     {"Vodka Continued 1.0.2", 40568320, 0x9C8790, 0x53B, 0x261AA20,

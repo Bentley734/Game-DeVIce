@@ -762,7 +762,8 @@ namespace GameDeviceSetup
                 Check(String.Equals(target, Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\'),
                     StringComparison.OrdinalIgnoreCase) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0,
                     "Run windows\\installer\\test.cmd from this project");
-                scratch = Path.Combine(target, "it-" + Guid.NewGuid().ToString("N"));
+                // Keep nested license files and temporary writes below MAX_PATH in deep checkouts.
+                scratch = Path.Combine(target, "it-" + Guid.NewGuid().ToString("N").Substring(0, 8));
                 Check(!Directory.Exists(scratch), "Unexpected scratch directory");
                 Directory.CreateDirectory(scratch);
                 try

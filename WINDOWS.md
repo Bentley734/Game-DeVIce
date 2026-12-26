@@ -1,10 +1,10 @@
-# Game DeVIce + Digamma 0.5.1-r15.1 for Vodka Continued, VODKA and LMB
+# Game DeVIce + Digamma 0.5.1-r15.1-continued3 for Vodka-Continued 1.1.1, VODKA and LMB
 
 Windows x64 port of [StrawberryEggRoll's Game DeVIce v0.5.1](https://github.com/StrawberryEggRoll/Game-DeVIce/tree/v0.5.1), based on Bentley734's Digamma-PC. This release pairs the 3D handheld with the [original Digamma-PC phone player](https://github.com/Bentley734/Digamma-PC) in one ASI. It targets game 1.0.2.1 and VISE ABI 1.10, with VISE 0.9.8 on Vodka Continued and VODKA, and 0.9.9 on LMB.
 
 ## Install and play
 
-Download and run [Game-DeVIce-0.5.1-r15.1-Setup.exe](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15.1/Game-DeVIce-0.5.1-r15.1-Setup.exe). The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
+Download and run [Game-DeVIce-0.5.1-r15.1-continued3-Setup.exe](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15.1-continued3/Game-DeVIce-0.5.1-r15.1-continued3-Setup.exe). The installer runs offline on Windows x64 with .NET Framework 4.8. It uses your existing launcher and VISE installation. No Python or source checkout is needed for setup.
 
 1. Close the game and the standalone Digamma player. Run the EXE and select **Vodka Continued**, **VODKA** or **LMB**. For portable installations, browse to the directory containing the game launcher executable, `vise_core.dll` and `plugins`.
 2. Setup prepares the [full 3D model](#full-3d-model) by default. Choose **Standard display** to skip this step. If detection fails, you can review a standard installation or go back and use **Game folder…** or **Screen file…**.
@@ -24,7 +24,7 @@ Setup checks the embedded plugin digest, backs up replaced files under `mods\Gam
 
 ### Manual ZIP
 
-Close the game. Extract [Game-DeVIce-0.5.1-r15.1-VODKA-LMB.zip](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15.1/Game-DeVIce-0.5.1-r15.1-VODKA-LMB.zip) into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale. For a manual upgrade, park a legacy `mods\Digamma` player folder as `mods\Digamma-Desktop` first to avoid two Digamma tiles. Copy any missing cartridges into the shared ROM folders. Use the EXE for automatic migration. The ZIP name still ends in `VODKA-LMB` and covers all three launchers.
+Close the game. Extract [Game-DeVIce-0.5.1-r15.1-continued3-VODKA-LMB.zip](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15.1-continued3/Game-DeVIce-0.5.1-r15.1-continued3-VODKA-LMB.zip) into the launcher folder that contains `plugins` and `mods`. Enable `GameDevice.asi` and VISE. Keep Clean Session off in LMB. Restart the launcher if its mod list is stale. For a manual upgrade, park a legacy `mods\Digamma` player folder as `mods\Digamma-Desktop` first to avoid two Digamma tiles. Copy any missing cartridges into the shared ROM folders. Use the EXE for automatic migration. The ZIP name still ends in `VODKA-LMB` and covers all three launchers.
 
 | Launcher | Installation root |
 | --- | --- |
@@ -63,13 +63,15 @@ The standard display gains space for the original mesh. It shows the normal phon
 
 Select **Vodka Continued** in setup. Use the folder containing `vodka-continued.exe`, `vise_core.dll` and `plugins`. If you also use VODKA, the two launchers may share a saved configuration. Setup uses the game path only when the configured runner matches your selection. Use **Game folder…** if it points to your other installation.
 
-With **Full 3D model** selected, open Game Boy Color from iFruit. Check `vise.log` for `full Game Boy model active` and a successful geometry upload. Stock Continued 1.0.2 and the supported Vicki build use verified renderer routines. Builds that export `vodka_streamed_geometry_v1` use that interface instead. Setup leaves the runner and VISE core in place. If the renderer is unknown, the phone display remains available.
+With **Full 3D model** selected, open Game Boy Color from iFruit. Check `vise.log` for `full Game Boy model active` and a successful geometry upload. The plugin verifies the renderer on stock Continued 1.1.1, stock 1.0.2 and the supported 1.0.2 Vicki build. Builds that export `vodka_streamed_geometry_v1` use that interface instead. Setup leaves the runner and VISE core in place. If the renderer is unknown, the phone display remains available.
+
+The matching Real iPhone handset also needs the expanded GameDeVIce display. Keep one copy of the screen override enabled. If your runner, phone or display differs, check `vise.log` for the model status. The plugin logs version `0.5.1-r15.1-continued3`.
 
 ### LMB shell fix
 
 If the handheld has a different color around its edges, look in `vise.log` for a `vise-vfs.asi` startup failure with `out_of_memory` and a Game DeVIce `stock display fallback` message. Other plugins can use all 16 VISE tick callbacks before the stream loader starts. The full display mesh then fails to load.
 
-Close the game, run setup r15.1 and select **LMB** and **Full 3D model**. On **Review**, check **Apply LMB shell fix (32 slots)**. Choose **Update** for older versions, or **Repair** if r15.1 is already installed. The checkbox starts off because the fix replaces the shared `vise_core.dll` used by all plugins in that launcher. The manual ZIP leaves VISE alone.
+Close the game, run setup r15.1-continued3 and select **LMB** and **Full 3D model**. On **Review**, check **Apply LMB shell fix (32 slots)**. Choose **Update** for older versions, or **Repair** if r15.1-continued3 is already installed. The checkbox starts off because the fix replaces the shared `vise_core.dll` used by all plugins in that launcher. The manual ZIP leaves VISE alone.
 
 Setup checks the LMB 0.9.9 VISE manifests, the actual core and the stream loader for Windows x64 game build 1.0.2.1. The stock build gets 32 callbacks with the stock features. The recognized custom build keeps its iFruit paging, controller and CardLoot changes. Setup skips Vodka Continued, VODKA, mixed launcher folders, standard display, unrecognized versions and already fixed cores. If the checkbox is missing, check the review message and make sure stream overrides are enabled. Leave **Clean Session** off.
 
@@ -152,7 +154,7 @@ To remove this release, close the game and disable `plugins\GameDevice.asi`. Mov
 - The player runs inside `plugins\GameDevice.asi`. It has no Digamma runtime dependency. If replacing a multi-app Digamma installation, rename just the `mods\Digamma` folder to `mods\Digamma-Desktop` with the game closed. Preserve the shared `mods\Digamma.dll` and `plugins\BentleyPhone.asi` for the other phone apps.
 - In-hand rendering is experimental. The plugin supports the six-part and eight-part handset layouts on game 1.0.2.1. It reshapes the matching phone mesh and restores it when you close the app. Other phones sharing that mesh may change while the handheld is open.
 - With the expanded display, the plugin hides the handset geometry and uses the chosen handheld model, including the D-pad, A/B buttons, Start and Select. The full model uses one live texture with the original shell art, controls and LCD. VISE's display shader and the 512 × 1024 texture budget can affect lighting and fine detail. Without the display override the older inset face and separately tinted rim remain available.
-- On split CPU and GPU buffers, the plugin uses a private renderer routine in recognized stock and Vicki builds of Vodka Continued 1.0.2 and VODKA 0.9.2, and LMB 0.8.1 standard and znver5 builds. It checks the executable and routine hashes, live allocations, and model layout before writing. If validation fails, the handheld stays on the original phone screen. The grip and camera can still work. No launcher files need patching.
+- On split CPU and GPU buffers, the plugin uses a private renderer routine in stock Vodka Continued 1.1.1, recognized stock and Vicki builds of Vodka Continued 1.0.2 and VODKA 0.9.2, and LMB 0.8.1 standard and znver5 builds. It checks the executable and routine hashes, live allocations, and model layout before writing. If validation fails, the handheld stays on the original phone screen. The grip and camera can still work. No launcher files need patching.
 - Search `vise.log` for `[GameDevice]`. Look for `full GBA Unhinged model active` or `full Game Boy model active`. A `stock display fallback` message means the new display mesh did not load. Check VISE stream overrides and the file name. A deferred swap message identifies a failed layout or upload check. Closing the app restores the handset and camera.
 - **The iFruit home screen stays up.** If the phone is missing for 1.2 seconds, Game Boy Color temporarily shows the handheld on the HUD. It keeps looking for your phone and moves the same session back to the in-hand view when it returns. Put Away still works. If no display works for six seconds, the app closes. Check `vise.log` for `[GameDevice] waiting:`, `temporary HUD visible` and `phone screen submitted`. You can also close the phone and press **Ctrl+Shift+G** for the standalone HUD.
 - **Audio plays but the handheld stays purple.** Put it away, close the phone and press **Ctrl+Shift+G** to compare the HUD with the in-hand view. To test the stock display, follow the next step. Restore `model=1` with the game closed to turn the 3D model back on. When reporting the issue, include the launcher and VISE versions, whether the HUD worked, and the relevant `[GameDevice]` lines from `vise.log`. Remove personal paths before sharing.
@@ -161,7 +163,7 @@ To remove this release, close the game and disable `plugins\GameDevice.asi`. Mov
 
 ## Source and verification
 
-The [r15.1 source archive](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15.1/Game-DeVIce-0.5.1-r15.1-VODKA-LMB-source.zip) includes the Rust player, Digamma phone UI and artwork, bundled C cores, C++ VISE bridge, installer, compiled art and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti and the Game Boy Advance SP Slate is by Urpo. Both are credited under CC BY 4.0.
+The [r15.1-continued3 source archive](https://github.com/Bentley734/Game-DeVIce/releases/download/v0.5.1-r15.1-continued3/Game-DeVIce-0.5.1-r15.1-continued3-VODKA-LMB-source.zip) includes the Rust player, Digamma phone UI and artwork, bundled C cores, C++ VISE bridge, installer, compiled art and tests. See `NOTICE.txt`, `LICENSE` and the VISE SDK license for credits and terms. The Game Boy Color model is by Wikiti and the Game Boy Advance SP Slate is by Urpo. Both are credited under CC BY 4.0.
 
 The build uses the included `src/art/slate.mesh` and `src/art/slate.rgba`. To rebuild those assets from the original Sketchfab ZIP, install NumPy and Pillow for Python 3.11 or later, then run `python src/art/slate.py path/to/game-boy-advance-sp-slate.zip`. The converter checks the archive version, simplifies the model and reserves a 420 × 280 live display. The plugin needs no separate model files at runtime.
 

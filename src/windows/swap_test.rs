@@ -457,6 +457,128 @@ fn expanded(alternate: bool) -> Fixture {
     d
 }
 
+// The Real iPhone variant has eight parts but different meshlet budgets and
+// attribute streams. Exercise it with generated vertices, or the optional
+// local display donor in memory. Never write the donor or store its content.
+const IPHONE: usize = 0x27ff_07a6_69b1_98f4;
+const IPHONE_PARTS: [(usize, usize, usize, usize, usize); 8] = [
+    // groups, triangles, places, unique vertices, bytes per vertex
+    (9, 1026, 742, 934, 32),
+    (2, 208, 85, 164, 40),
+    (1, 2, 4, 4, 36),
+    (3, 328, 207, 512, 32),
+    (1, 66, 30, 74, 40),
+    (1, 2, 4, 4, 36),
+    (1, 64, 38, 101, 32),
+    (1, 2, 4, 4, 36),
+];
+
+fn iphone_fixture(full: bool, source: Option<&[u8]>) -> Fixture {
+    let mut d = if full { expanded(false) } else { Fixture::phone(true, false) };
+    d.put(PHONE + 0x20, ARCHETYPE);
+    d.put(ARCHETYPE + 0x60, IPHONE);
+    for (i, (groups, tris, places, n, stride)) in IPHONE_PARTS.into_iter().enumerate() {
+        let counts = groups | (tris << 16) | (places << 40);
+        let len = 0x80 + stride * n;
+        let vb = if let Some(file) = source {
+            // The optional ZFT is an uncompressed resource. Compare each
+            // descriptor before attaching just its vertex data to the mock.
+            let u32_at = |o: usize| u32::from_le_bytes(file[o..][..4].try_into().unwrap()) as usize;
+            let u64_at = |o: usize| usize::from_le_bytes(file[o..][..8].try_into().unwrap());
+            let gpu = 16 + (u32_at(8) & 0x7fff_fff0);
+            let hdr = 16 + 0x3a40 + i * 0xa0;
+            assert_eq!(u64_at(16 + 0x4180 + 64 * i + 8), counts);
+            assert_eq!(4 * u32_at(hdr + 8), len);
+            let offset = u64_at(hdr + 24).checked_sub(0x6000_0000).unwrap();
+            file[gpu..][offset..][..len].to_vec()
+        } else {
+            let mut vb = vertices(n, if stride == 36 { Shape::Glass } else { Shape::Body });
+            vb.truncate(len);
+            vb[4..0x5c].fill(0);
+            let order: &[(usize, usize)] = match stride {
+                32 => &[(2, 0x21), (6, 0x26), (8, 0x25), (1, 0x26), (3, 0x28), (4, 0x28)],
+                36 => &[(2, 0x21), (6, 0x26), (8, 0x25), (1, 0x26), (12, 0x26), (3, 0x28), (4, 0x28)],
+                _ => &[(2, 0x21), (11, 0x27), (6, 0x26), (8, 0x25), (1, 0x26), (12, 0x26), (3, 0x28), (4, 0x28)],
+            };
+            for (j, &(slot, kind)) in order.iter().enumerate() {
+                let start = 0x80 + n * (8 + 4 * j);
+                word(&mut vb, slot * 4, (start << 7) | kind);
+            }
+            vb
+        };
+        let shares: Vec<_> = (0..groups).map(|j| (j * places / groups, j * tris / groups)).collect();
+        let header = HEADERS + i * 0x100;
+        d.put(MODEL + 0x290 + 64 * i + 8, counts);
+        d.buffer(header, triangles(&shares, tris, places, n));
+        d.buffer(header + 0x80, vb);
+    }
+    d.gpu = d.cpu.clone();
+    d
+}
+
+fn iphone_round_trip(source: Option<&[u8]>) {
+    let _one = crate::emu::tests::alone();
+    let d = iphone_fixture(true, source);
+    let donor = d.buffers.len() - 16;
+    let (h, mut swap, original) = fixture(d);
+    assert_eq!(swap.shared_buffers(&h, HANDLER), Ok(false));
+    swap.apply(&h, HANDLER, Pad::Shoulders).unwrap();
+    swap.light(&h, PHONE);
+    assert!(swap.active() && swap.full_model() && swap.lit());
+    DEVICE.with_borrow(|d| {
+        assert!(d.cpu == d.gpu);
+        // Both expanded screen buffers change, while the eight original
+        // index buffers are untouched and only the donor vertices collapse.
+        for (i, &(at, len)) in d.buffers[donor - 2..].iter().enumerate() {
+            let r = at - START..at - START + len;
+            let changed = i < 2 || i % 2 == 1;
+            assert_eq!(d.gpu[r.clone()] != original[r], changed, "buffer {i}");
+            assert_eq!(d.uploads.contains(&(at, len)), changed, "upload {i}");
+        }
+    });
+    swap.restore(&h);
+    assert!(!swap.active());
+    DEVICE.with_borrow(|d| assert!(d.cpu == original && d.gpu == original));
+}
+
+#[test]
+fn iphone_expanded_display_round_trip() {
+    iphone_round_trip(None);
+}
+
+#[test]
+fn iphone_optional_local_resource_round_trip() {
+    if let Some(path) = std::env::var_os("GD_IPHONE_FIXTURE") {
+        let bytes = std::fs::read(path).unwrap();
+        iphone_round_trip(Some(&bytes));
+    }
+}
+
+#[test]
+fn iphone_requires_expanded_panel_matching_key_and_every_part() {
+    let _one = crate::emu::tests::alone();
+    for case in 0..=10 {
+        let mut d = iphone_fixture(case != 0, None);
+        match case {
+            0 => {} // ordinary four-vertex screen
+            1 => d.put(ARCHETYPE + 0x60, IPHONE ^ 1),
+            2 => {
+                let at = d.buffers.last().unwrap().0 - START;
+                word(&mut d.cpu, at + 0x6c, 2); // wrong axis on the last glass
+            }
+            _ => d.cpu[MODEL - START + 0x290 + 64 * (case - 3) + 8 + 5] ^= 1,
+        }
+        d.gpu = d.cpu.clone();
+        let (h, mut swap, original) = fixture(d);
+        assert!(swap.apply(&h, HANDLER, Pad::Plain).is_err(), "case {case}");
+        assert!(!swap.active());
+        DEVICE.with_borrow(|d| {
+            assert!(d.writes.is_empty() && d.uploads.is_empty());
+            assert!(d.cpu == original && d.gpu == original);
+        });
+    }
+}
+
 #[test]
 fn lighting_tracks_only_successful_gain_changes_and_restores_the_phone() {
     use crate::windows::atlas::shade_for_gain;

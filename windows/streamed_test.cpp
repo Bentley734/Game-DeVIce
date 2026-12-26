@@ -117,6 +117,38 @@ int fixture() {
 int disk(const wchar_t *path) {
     const auto *b = identify(path);
     CHECK(b);
+    // Read the shipping x64 PE's exception directory instead of assuming
+    // the table's length matches what RtlLookupFunctionEntry will see.
+    HANDLE image = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(image != INVALID_HANDLE_VALUE);
+    auto mapping = CreateFileMappingW(image, nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr);
+    CHECK(mapping != nullptr);
+    auto view = static_cast<const BYTE *>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
+    CHECK(view != nullptr);
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(view);
+    CHECK(dos->e_magic == IMAGE_DOS_SIGNATURE);
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(view + dos->e_lfanew);
+    CHECK(nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64);
+    const auto &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    auto funcs = reinterpret_cast<const RUNTIME_FUNCTION *>(view + dir.VirtualAddress);
+    unsigned found = 0;
+    for (size_t i = 0; i < dir.Size / sizeof(*funcs); ++i) {
+        if (funcs[i].BeginAddress != b->routine) continue;
+        CHECK(funcs[i].EndAddress == b->routine + b->bytes);
+        ++found;
+    }
+    CHECK(found == 1);
+    CHECK(matches(view + b->routine, b->bytes, b->routine_hash));
+    auto section = IMAGE_FIRST_SECTION(nt);
+    bool globals_ok = false;
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        const auto &s = section[i];
+        if (b->globals >= s.VirtualAddress && b->globals + sizeof(Windows) <=
+                s.VirtualAddress + s.Misc.VirtualSize && (s.Characteristics & IMAGE_SCN_MEM_WRITE)
+                && !(s.Characteristics & IMAGE_SCN_MEM_EXECUTE)) globals_ok = true;
+    }
+    CHECK(globals_ok);
+    CHECK(UnmapViewOfFile(view) && CloseHandle(mapping) && CloseHandle(image));
     // Read as data. The verified PE layouts all put .text at RVA
     // 0x1000, file offset 0x400. The routine contains no base relocations.
     const DWORD raw = b->routine - 0x1000 + 0x400;

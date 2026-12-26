@@ -1,5 +1,11 @@
 # Changelog
 
+## Windows 0.5.1-r15.1-continued3
+
+- Added 3D handheld support for stock Vodka-Continued 1.1.1 on game build 1.0.2.1. Setup keeps the Continued executable and VISE core in place.
+- Added support for the matching Real iPhone handset with the expanded GameDeVIce display. The phone replacement is optional and supplied separately.
+- The installer includes the updated plugin for both fresh installs and upgrades. Choose **Full 3D model** and open **Game Boy Color** on iFruit to use the handheld.
+
 ## Windows 0.5.1-r15.1
 
 - Added **Vodka Continued** to the standalone installer. Setup detects the launcher, checks the selected runner before reading its saved game folder and reuses an existing full 3D model where available. It keeps the launcher, Vicki, VISE core, ROMs, saves and settings in place.
